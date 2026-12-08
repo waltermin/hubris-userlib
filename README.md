@@ -1,10 +1,12 @@
 # hubris-userlib
 
-This is a task library for interfacing with the Hubris kernel, extracted from
-Cliff Biffle's [exhubris](https://github.com/cbiffle/exhubris) and modified to
-allow for cleaner integration into other libraries or custom environments.
+This is a library for interfacing with the Hubris kernel, extracted from Cliff
+Biffle's [exhubris](https://github.com/cbiffle/exhubris), enhanced with changes
+from Oxide's upstream [userlib](https://github.com/oxidecomputer/hubris/tree/master/sys/userlib),
+and modified to allow for cleaner integration into other libraries or custom
+environments.
 
-## Changes
+## Feature Flags
 
 ### Startup code
 

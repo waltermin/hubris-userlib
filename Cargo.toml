@@ -1,5 +1,5 @@
 [package]
-name = "userlib"
+name = "hubris-userlib"
 version = "0.1.0"
 edition = "2021"
 
