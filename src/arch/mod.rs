@@ -90,4 +90,6 @@ pub(crate) trait Arch {
     fn borrow_info(lender: TaskId, index: usize) -> Option<BorrowInfo>;
 
     fn post(task: TaskId, notifications: u32) -> Result<(), TaskDeath>;
+
+    fn refresh_task_id(task_id: TaskId) -> TaskId;
 }

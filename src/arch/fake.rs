@@ -137,4 +137,9 @@ impl Arch for Fake {
         let _ = (task, notifications);
         unimplemented!()
     }
+
+    fn refresh_task_id(task_id: TaskId) -> TaskId {
+        let _ = task_id;
+        unimplemented!()
+    }
 }

@@ -414,6 +414,12 @@ impl Arch for ArmM {
             Ok(())
         }
     }
+
+    #[inline(always)]
+    fn refresh_task_id(task_id: TaskId) -> TaskId {
+        let tid = unsafe { sys_refresh_task_id_stub(task_id.0 as u32) };
+        TaskId(tid as u16)
+    }
 }
 
 /// The actual return register layout after a call to `recv`.
@@ -1279,6 +1285,65 @@ unsafe extern "C" fn sys_post_stub(_tid_bits: u32, _notification: u32) -> u32 {
             )
         } else {
             compile_error!("missing sys_post_stub for ARM profile")
+        }
+    }
+}
+
+/// Low-level refresh-task-id syscall stub.
+#[unsafe(naked)]
+unsafe extern "C" fn sys_refresh_task_id_stub(_tid_bits: u32) -> u32 {
+    cfg_if::cfg_if! {
+        if #[cfg(any(armv7m, armv8m_main))] {
+            naked_asm!("
+                @ Stash the register values that we'll use to carry arguments.
+                push {{r4, r11}}
+
+                @ Materialize the sysnum constant.
+                mov r11, #{sysnum}
+
+                @ Move argument into place.
+                mov r4, r0
+
+                svc #0
+
+                @ Copy output into place.
+                mov r0, r4
+
+                @ Restore the registers.
+                pop {{r4, r11}}
+                bx lr
+                ",
+                sysnum = const Sysnum::RefreshTaskId as u32,
+            )
+        } else if #[cfg(any(armv6m, armv8m_base))] {
+            naked_asm!("
+                @ Stash the register values that we'll use to carry arguments.
+                push {{r4}}
+                mov r4, r11
+                push {{r4}}
+
+                @ Materialize the sysnum constant.
+                movs r4, #{sysnum}
+                mov r11, r4
+
+                @ Move argument into place.
+                mov r4, r0
+
+                svc #0
+
+                @ Copy output into place.
+                mov r0, r4
+
+                @ Restore the registers.
+                pop {{r4}}
+                mov r11, r4
+                pop {{r4}}
+                bx lr
+                ",
+                sysnum = const Sysnum::RefreshTaskId as u32,
+            )
+        } else {
+            compile_error!("missing sys_refresh_task_id_stub for ARM profile")
         }
     }
 }

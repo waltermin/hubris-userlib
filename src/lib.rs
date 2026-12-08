@@ -109,6 +109,7 @@ pub enum Sysnum {
     IrqControl = 7,
     Panic = 8,
     GetTimer = 9,
+    RefreshTaskId = 10,
     Post = 11,
     ReplyFault = 12,
 }
@@ -861,6 +862,20 @@ pub fn sys_borrow_info(lender: TaskId, index: usize) -> Option<BorrowInfo> {
 #[inline(always)]
 pub fn sys_post(task: TaskId, notifications: u32) -> Result<(), TaskDeath> {
     ArchImpl::post(task, notifications)
+}
+
+/// Queries the kernel for the current generation of a task.
+///
+/// The generation field in `task_id` is ignored; the kernel looks up the task
+/// by its index and returns a [`TaskId`] carrying the task's current
+/// generation number.
+///
+/// # Faults
+///
+/// Faults the caller if the task index in `task_id` is out of range.
+#[inline(always)]
+pub fn sys_refresh_task_id(task_id: TaskId) -> TaskId {
+    ArchImpl::refresh_task_id(task_id)
 }
 
 ///////////////////////////////////////////////////////////////////////////////
