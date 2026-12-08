@@ -30,3 +30,11 @@ enabled, userlib will not register a panic handler.
   machinery to save flash at the cost of debuggability.
 - `panic-never` disallows panics outright: any `panic!` the compiler cannot
   prove unreachable becomes a link-time error.
+
+### Critical sections
+
+- `critical-section` (opt-in) provides a zero-cost `critical-section`
+  implementation on bare-metal Hubris targets (`target_os = "none"`), where
+  tasks are single-threaded and cannot be re-entered by interrupt handlers. It
+  is disabled by default so it does not conflict if another crate registers its
+  own `critical-section` implementation.
