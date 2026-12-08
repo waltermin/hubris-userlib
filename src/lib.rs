@@ -457,11 +457,7 @@ pub fn idle() {
 // Architecture-specific includes and re-exports
 
 cfg_if::cfg_if! {
-    if #[cfg(any(
-        hubris_target = "thumbv8m.main-none-eabihf",
-        hubris_target = "thumbv7em-none-eabihf",
-        hubris_target = "thumbv6m-none-eabi",
-    ))] {
+    if #[cfg(any(armv6m, armv7m, armv8m_base, armv8m_main))] {
         #[path = "arch/arm_m.rs"]
         mod arch;
     } else {

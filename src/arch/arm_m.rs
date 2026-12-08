@@ -1,4 +1,4 @@
-use core::arch::global_asm;
+use core::arch::{asm, global_asm};
 use core::mem::MaybeUninit;
 use crate::{Lease, AbiLease, TaskId, Sysnum, TaskDeath, Truncated, ResponseCode, Message, MessageOrNotification, TimerSettings, ReplyFaultReason, LeaseAttributes};
 
@@ -15,7 +15,11 @@ extern "C" {
 }
 
 pub(crate) fn idle() {
-    cortex_m::asm::wfi();
+    // Safety: `wfi` only pauses the core until an interrupt arrives and does
+    // not touch memory, the stack, or condition flags.
+    unsafe {
+        asm!("wfi", options(nomem, nostack, preserves_flags));
+    }
 }
 
 #[inline(always)]
@@ -72,14 +76,7 @@ pub fn sys_send_to_kernel(
 }
 
 cfg_if::cfg_if! {
-    if #[cfg(any(
-        // It'd sure be nice if we could detect proper thumb2
-        hubris_target = "thumbv7m-none-eabi",
-        hubris_target = "thumbv7em-none-eabi",
-        hubris_target = "thumbv7em-none-eabihf",
-        hubris_target = "thumbv8m.main-none-eabi",
-        hubris_target = "thumbv8m.main-none-eabihf",
-    ))] {
+    if #[cfg(any(armv7m, armv8m_main))] {
         global_asm!("
         .section .text.userlib_sys_send_stub
         .globl userlib_sys_send_stub
@@ -408,14 +405,7 @@ pub fn sys_recv_notification(
 }
 
 cfg_if::cfg_if! {
-    if #[cfg(any(
-        // It'd sure be nice if we could detect proper thumb2
-        hubris_target = "thumbv7m-none-eabi",
-        hubris_target = "thumbv7em-none-eabi",
-        hubris_target = "thumbv7em-none-eabihf",
-        hubris_target = "thumbv8m.main-none-eabi",
-        hubris_target = "thumbv8m.main-none-eabihf",
-    ))] {
+    if #[cfg(any(armv7m, armv8m_main))] {
         global_asm!("
         .section .text.userlib_sys_recv_stub
         .globl userlib_sys_recv_stub
@@ -550,14 +540,7 @@ pub fn sys_reply(
 }
 
 cfg_if::cfg_if! {
-    if #[cfg(any(
-        // It'd sure be nice if we could detect proper thumb2
-        hubris_target = "thumbv7m-none-eabi",
-        hubris_target = "thumbv7em-none-eabi",
-        hubris_target = "thumbv7em-none-eabihf",
-        hubris_target = "thumbv8m.main-none-eabi",
-        hubris_target = "thumbv8m.main-none-eabihf",
-    ))] {
+    if #[cfg(any(armv7m, armv8m_main))] {
         global_asm!("
         .section .text.userlib_sys_reply_stub
         .globl userlib_sys_reply_stub
@@ -656,14 +639,7 @@ pub fn sys_reply_fault(
 }
 
 cfg_if::cfg_if! {
-    if #[cfg(any(
-        // It'd sure be nice if we could detect proper thumb2
-        hubris_target = "thumbv7m-none-eabi",
-        hubris_target = "thumbv7em-none-eabi",
-        hubris_target = "thumbv7em-none-eabihf",
-        hubris_target = "thumbv8m.main-none-eabi",
-        hubris_target = "thumbv8m.main-none-eabihf",
-    ))] {
+    if #[cfg(any(armv7m, armv8m_main))] {
         global_asm!("
         .section .text.userlib_sys_reply_fault_stub
         .globl userlib_sys_reply_fault_stub
@@ -747,14 +723,7 @@ pub fn sys_panic(msg: &[u8]) -> ! {
 }
 
 cfg_if::cfg_if! {
-    if #[cfg(any(
-        // It'd sure be nice if we could detect proper thumb2
-        hubris_target = "thumbv7m-none-eabi",
-        hubris_target = "thumbv7em-none-eabi",
-        hubris_target = "thumbv7em-none-eabihf",
-        hubris_target = "thumbv8m.main-none-eabi",
-        hubris_target = "thumbv8m.main-none-eabihf",
-    ))] {
+    if #[cfg(any(armv7m, armv8m_main))] {
         global_asm!("
         .section .text.userlib_sys_panic_stub
         .globl userlib_sys_panic_stub
@@ -783,7 +752,7 @@ cfg_if::cfg_if! {
         ",
             sysnum = const Sysnum::Panic as u32,
         );
-    } else if #[cfg(hubris_target = "thumbv6m-none-eabi")] {
+    } else if #[cfg(any(armv6m, armv8m_base))] {
         global_asm!("
         .section .text.userlib_sys_panic_stub
         .globl userlib_sys_panic_stub
@@ -825,14 +794,7 @@ cfg_if::cfg_if! {
 }
 
 cfg_if::cfg_if! {
-    if #[cfg(any(
-        // It'd sure be nice if we could detect proper thumb2
-        hubris_target = "thumbv7m-none-eabi",
-        hubris_target = "thumbv7em-none-eabi",
-        hubris_target = "thumbv7em-none-eabihf",
-        hubris_target = "thumbv8m.main-none-eabi",
-        hubris_target = "thumbv8m.main-none-eabihf",
-    ))] {
+    if #[cfg(any(armv7m, armv8m_main))] {
         global_asm!("
         .section .text.userlib_sys_set_timer_stub
         .globl userlib_sys_set_timer_stub
@@ -965,14 +927,7 @@ pub fn sys_get_timer() -> TimerSettings {
 
 
 cfg_if::cfg_if! {
-    if #[cfg(any(
-        // It'd sure be nice if we could detect proper thumb2
-        hubris_target = "thumbv7m-none-eabi",
-        hubris_target = "thumbv7em-none-eabi",
-        hubris_target = "thumbv7em-none-eabihf",
-        hubris_target = "thumbv8m.main-none-eabi",
-        hubris_target = "thumbv8m.main-none-eabihf",
-    ))] {
+    if #[cfg(any(armv7m, armv8m_main))] {
         global_asm!("
         .section .text.userlib_sys_get_timer_stub
         .globl userlib_sys_get_timer_stub
@@ -1076,14 +1031,7 @@ pub fn sys_enable_irq_and_clear_pending(bits: u32) {
 }
 
 cfg_if::cfg_if! {
-    if #[cfg(any(
-        // It'd sure be nice if we could detect proper thumb2
-        hubris_target = "thumbv7m-none-eabi",
-        hubris_target = "thumbv7em-none-eabi",
-        hubris_target = "thumbv7em-none-eabihf",
-        hubris_target = "thumbv8m.main-none-eabi",
-        hubris_target = "thumbv8m.main-none-eabihf",
-    ))] {
+    if #[cfg(any(armv7m, armv8m_main))] {
         global_asm!("
         .section .text.userlib_sys_irq_control_stub
         .globl userlib_sys_irq_control_stub
@@ -1240,14 +1188,7 @@ pub fn sys_borrow_info(
 
 
 cfg_if::cfg_if! {
-    if #[cfg(any(
-        // It'd sure be nice if we could detect proper thumb2
-        hubris_target = "thumbv7m-none-eabi",
-        hubris_target = "thumbv7em-none-eabi",
-        hubris_target = "thumbv7em-none-eabihf",
-        hubris_target = "thumbv8m.main-none-eabi",
-        hubris_target = "thumbv8m.main-none-eabihf",
-    ))] {
+    if #[cfg(any(armv7m, armv8m_main))] {
         global_asm!("
         .section .text.userlib_sys_borrow_read_stub
         .globl userlib_sys_borrow_read_stub
@@ -1349,14 +1290,7 @@ cfg_if::cfg_if! {
 }
 
 cfg_if::cfg_if! {
-    if #[cfg(any(
-        // It'd sure be nice if we could detect proper thumb2
-        hubris_target = "thumbv7m-none-eabi",
-        hubris_target = "thumbv7em-none-eabi",
-        hubris_target = "thumbv7em-none-eabihf",
-        hubris_target = "thumbv8m.main-none-eabi",
-        hubris_target = "thumbv8m.main-none-eabihf",
-    ))] {
+    if #[cfg(any(armv7m, armv8m_main))] {
         global_asm!("
         .section .text.userlib_sys_borrow_write_stub
         .globl userlib_sys_borrow_write_stub
@@ -1458,14 +1392,7 @@ cfg_if::cfg_if! {
 }
 
 cfg_if::cfg_if! {
-    if #[cfg(any(
-        // It'd sure be nice if we could detect proper thumb2
-        hubris_target = "thumbv7m-none-eabi",
-        hubris_target = "thumbv7em-none-eabi",
-        hubris_target = "thumbv7em-none-eabihf",
-        hubris_target = "thumbv8m.main-none-eabi",
-        hubris_target = "thumbv8m.main-none-eabihf",
-    ))] {
+    if #[cfg(any(armv7m, armv8m_main))] {
         global_asm!("
         .section .text.userlib_sys_borrow_info_stub
         .globl userlib_sys_borrow_info_stub
@@ -1568,14 +1495,7 @@ pub fn sys_post(task: TaskId, notifications: u32) -> Result<(), TaskDeath> {
 }
 
 cfg_if::cfg_if! {
-    if #[cfg(any(
-        // It'd sure be nice if we could detect proper thumb2
-        hubris_target = "thumbv7m-none-eabi",
-        hubris_target = "thumbv7em-none-eabi",
-        hubris_target = "thumbv7em-none-eabihf",
-        hubris_target = "thumbv8m.main-none-eabi",
-        hubris_target = "thumbv8m.main-none-eabihf",
-    ))] {
+    if #[cfg(any(armv7m, armv8m_main))] {
         global_asm!("
         .section .text.userlib_sys_post_stub
         .globl userlib_sys_post_stub
@@ -1777,7 +1697,7 @@ extern "C" {
 
 #[cfg(feature = "startup")]
 cfg_if::cfg_if! {
-    if #[cfg(hubris_target = "thumbv6m-none-eabi")] {
+    if #[cfg(any(armv6m, armv8m_base))] {
         global_asm!("
         .section .text.start
         .globl _start
@@ -1820,14 +1740,7 @@ cfg_if::cfg_if! {
             ",
             main = sym main,
         );
-    } else if #[cfg(any(
-        // It'd sure be nice if we could detect proper thumb2
-        hubris_target = "thumbv7m-none-eabi",
-        hubris_target = "thumbv7em-none-eabi",
-        hubris_target = "thumbv7em-none-eabihf",
-        hubris_target = "thumbv8m.main-none-eabi",
-        hubris_target = "thumbv8m.main-none-eabihf",
-    ))] {
+    } else if #[cfg(any(armv7m, armv8m_main))] {
         global_asm!("
         .section .text.start
         .globl _start
