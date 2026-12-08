@@ -313,6 +313,19 @@ bitflags::bitflags! {
     }
 }
 
+bitflags::bitflags! {
+    /// Bitflags passed into the `IRQ_CONTROL` syscall.
+    #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+    #[repr(transparent)]
+    pub struct IrqControlArg: u32 {
+        /// Enables the interrupt if present, disables if not present.
+        const ENABLED = 1 << 0;
+        /// If present, requests that any pending instance of this interrupt be
+        /// cleared.
+        const CLEAR_PENDING = 1 << 1;
+    }
+}
+
 /// Internal `Lease` memory layout, defined by the Hubris kernel ABI.
 #[derive(Debug)]
 #[repr(C)]
@@ -735,7 +748,7 @@ pub fn sys_get_timer() -> TimerSettings {
     ArchImpl::get_timer()
 }
 
-/// Asks the kernel to enable a hardware interrupt mapped to this task.
+/// Enables or disables hardware interrupt(s) mapped to this task.
 ///
 /// The interrupt is identified using a notification mask, which must have
 /// exactly one 1-bit. This gives a portable way for a task to talk about its
@@ -743,27 +756,70 @@ pub fn sys_get_timer() -> TimerSettings {
 /// also means there's no way for a task to attempt to alter interrupts owned by
 /// someone else, avoiding the need for access control checks.
 ///
-/// # Panics
+/// # Faults
 ///
 /// If `notification_mask` doesn't correspond to an actual hardware interrupt
-/// mapped to the task, this triggers a fault. (It may be useful to loosen this
-/// behavior to allow for simulated interrupts in test, but so far this has
-/// always indicated a programming error.)
+/// mapped to the task, this triggers a fault.
+#[inline(always)]
+pub fn sys_irq_control(notification_mask: u32, enable: bool) {
+    let arg = if enable {
+        IrqControlArg::ENABLED
+    } else {
+        IrqControlArg::empty()
+    };
+    ArchImpl::irq_control(notification_mask, arg);
+}
+
+/// Variation on [`sys_irq_control`] that also clears any pending interrupt.
+///
+/// This sets the interrupt enable status based on `enable`, and also cancels a
+/// pending instance of this interrupt in the interrupt controller, if the
+/// interrupt controller supports such a concept (ARM M-profile NVIC does, for
+/// instance).
+#[inline(always)]
+pub fn sys_irq_control_clear_pending(notification_mask: u32, enable: bool) {
+    let mut arg = IrqControlArg::CLEAR_PENDING;
+    if enable {
+        arg |= IrqControlArg::ENABLED;
+    }
+    ArchImpl::irq_control(notification_mask, arg);
+}
+
+/// Asks the kernel to enable a hardware interrupt mapped to this task.
+///
+/// Equivalent to `sys_irq_control(notification_mask, true)`.
 #[inline(always)]
 pub fn sys_enable_irq(notification_mask: u32) {
-    ArchImpl::enable_irq(notification_mask)
+    ArchImpl::irq_control(notification_mask, IrqControlArg::ENABLED);
 }
 
 /// Asks the kernel to enable a hardware interrupt mapped to this task, and
 /// clear its pending status.
 ///
-/// Performs the function of `sys_enable_irq`, but also clears the interrupt
-/// controller's pending state for the relevant interrupt(s), if such a concept
-/// exists on this architecture. If the architecture doesn't have a concept of
-/// pending interrupts, this is equivalent to `sys_enable_irq`.
+/// Equivalent to `sys_irq_control_clear_pending(notification_mask, true)`.
 #[inline(always)]
 pub fn sys_enable_irq_and_clear_pending(notification_mask: u32) {
-    ArchImpl::enable_irq_and_clear_pending(notification_mask)
+    ArchImpl::irq_control(
+        notification_mask,
+        IrqControlArg::ENABLED | IrqControlArg::CLEAR_PENDING,
+    );
+}
+
+/// Asks the kernel to disable a hardware interrupt mapped to this task.
+///
+/// Equivalent to `sys_irq_control(notification_mask, false)`.
+#[inline(always)]
+pub fn sys_disable_irq(notification_mask: u32) {
+    ArchImpl::irq_control(notification_mask, IrqControlArg::empty());
+}
+
+/// Asks the kernel to disable a hardware interrupt mapped to this task, and
+/// clear its pending status.
+///
+/// Equivalent to `sys_irq_control_clear_pending(notification_mask, false)`.
+#[inline(always)]
+pub fn sys_disable_irq_and_clear_pending(notification_mask: u32) {
+    ArchImpl::irq_control(notification_mask, IrqControlArg::CLEAR_PENDING);
 }
 
 /// Copies a chunk of data from borrowed memory into a local buffer.

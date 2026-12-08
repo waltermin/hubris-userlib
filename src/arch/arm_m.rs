@@ -3,7 +3,7 @@ use core::mem::MaybeUninit;
 
 use super::Arch;
 use crate::{
-    AbiLease, BorrowInfo, Lease, LeaseAttributes, Message,
+    AbiLease, BorrowInfo, IrqControlArg, Lease, LeaseAttributes, Message,
     MessageOrNotification, ReplyFaultReason, ResponseCode, Sysnum, TaskDeath,
     TaskId, TimerSettings, Truncated,
 };
@@ -326,13 +326,8 @@ impl Arch for ArmM {
     }
 
     #[inline(always)]
-    fn enable_irq(bits: u32) {
-        unsafe { sys_irq_control_stub(bits, 1) }
-    }
-
-    #[inline(always)]
-    fn enable_irq_and_clear_pending(bits: u32) {
-        unsafe { sys_irq_control_stub(bits, 0b11) }
+    fn irq_control(bits: u32, control: IrqControlArg) {
+        unsafe { sys_irq_control_stub(bits, control.bits()) }
     }
 
     #[inline(always)]
