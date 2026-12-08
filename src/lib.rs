@@ -227,7 +227,7 @@ pub struct Lease<'a> {
 
 impl<'a> Lease<'a> {
     /// Creates a `Lease` that gives its recipient the ability to read `data`.
-    pub fn read_only(data: &[u8]) -> Self {
+    pub fn read_only(data: &'a [u8]) -> Self {
         Self {
             inner: AbiLease {
                 attributes: LeaseAttributes::READ,
@@ -240,7 +240,7 @@ impl<'a> Lease<'a> {
 
     /// Creates a `Lease` that gives its recipient the ability to read and write
     /// `data`.
-    pub fn read_write(data: &mut [u8]) -> Self {
+    pub fn read_write(data: &'a mut [u8]) -> Self {
         Self {
             inner: AbiLease {
                 attributes: LeaseAttributes::READ | LeaseAttributes::WRITE,
@@ -253,7 +253,7 @@ impl<'a> Lease<'a> {
 
     /// Creates a `Lease` that gives its recipient the ability to write `data`,
     /// but not read it.
-    pub fn write_only(data: &mut [u8]) -> Self {
+    pub fn write_only(data: &'a mut [u8]) -> Self {
         Self {
             inner: AbiLease {
                 attributes: LeaseAttributes::WRITE,
@@ -267,7 +267,7 @@ impl<'a> Lease<'a> {
     /// Creates a lease that borrows `data` but grants no access to it. This is
     /// weird and rarely useful, but it's included for symmetry and to make the
     /// code generator easier.
-    pub fn no_access(data: &[u8]) -> Self {
+    pub fn no_access(data: &'a [u8]) -> Self {
         Self {
             inner: AbiLease {
                 attributes: LeaseAttributes::empty(),
