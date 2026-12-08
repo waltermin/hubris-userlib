@@ -1109,6 +1109,51 @@ pub fn set_timer_relative(interval: u32, notifications: u32) -> u64 {
     wake
 }
 
+/// Notification bit reserved internally by [`sleep_until`] / [`sleep_for`].
+const INTERNAL_TIMER_NOTIFICATION: u32 = 1 << 31;
+
+/// Suspends the calling task until the kernel time is `>= time`.
+///
+/// Any previously configured task timer deadline is saved and restored once
+/// the sleep completes. This uses notification bit 31 internally.
+pub fn sleep_until(time: u64) {
+    let prev = sys_get_timer();
+    sys_set_timer(Some(time), INTERNAL_TIMER_NOTIFICATION);
+    loop {
+        let _ = sys_recv_notification(INTERNAL_TIMER_NOTIFICATION);
+        // Check for the possibility of spurious wakeups by reading the time
+        // back.
+        if sys_get_timer().now >= time {
+            break;
+        }
+    }
+    // Restore previous timer deadline and notifications.
+    if let Some((deadline, notifications)) = prev.alarm {
+        sys_set_timer(Some(deadline), notifications);
+    }
+}
+
+/// Suspends the calling task until the kernel time has increased by `ticks`.
+///
+/// If `ticks` is very large, it may be rounded down to "the end of time" when
+/// the `u64` kernel timer overflows. You won't notice this in practice because
+/// it's a very, very long time from now.
+pub fn sleep_for(ticks: u64) {
+    // By definition, when we observe the kernel time as being some value T, we
+    // are some amount of time into the tick that began at T (the time required
+    // for us to make the observation). This means that some of that tick has
+    // already elapsed. In the extreme case, if we call `sys_get_timer`
+    // immediately before the end of a tick, and add 1 to it, we will not sleep
+    // for 1 tick -- we'll sleep for zero.
+    //
+    // Thus we adjust the duration up by 1. This gets us "at-least" semantics:
+    // `sleep_for(x)` will sleep for at least `x` full ticks. Note that the task
+    // calling `sleep_for` may get woken arbitrarily later if preempted by
+    // higher priority tasks, so at-least is generally the best we can do.
+    let deadline = sys_get_timer().now.saturating_add(ticks).saturating_add(1);
+    sleep_until(deadline);
+}
+
 ///////////////////////////////////////////////////////////////////////////////
 // Rust panic support.
 
