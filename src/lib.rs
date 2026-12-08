@@ -608,6 +608,9 @@ pub fn idle() {
 mod arch;
 use arch::{Arch, ArchImpl};
 
+#[cfg(all(feature = "critical-section", target_os = "none"))]
+pub mod critical_section;
+
 /// Stops the current task with a panic message.
 ///
 /// This induces a fault in the current task, causing a notification to the
