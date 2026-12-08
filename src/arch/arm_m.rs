@@ -1451,6 +1451,11 @@ pub unsafe extern "C" fn _start() -> ! {
             1:  cmp r1, r0                  @ done yet?
                 bne 2b                      @ no? continue.
 
+                @ Be extra careful to ensure that those side effects are
+                @ visible to the user program.
+                dsb                         @ complete all writes
+                isb                         @ and flush the pipeline
+
                 @ Now, to the user entry point. We call it in case it
                 @ returns. (It's not supposed to.) We reference it through
                 @ a sym operand because it's a Rust func and may be mangled.
@@ -1500,6 +1505,11 @@ pub unsafe extern "C" fn _start() -> ! {
 
             1:  cmp r1, r0                  @ has base reached bound?
                 bne 2b                      @ if not, repeat
+
+                @ Be extra careful to ensure that those side effects are
+                @ visible to the user program.
+                dsb                         @ complete all writes
+                isb                         @ and flush the pipeline
 
                 @ Now, to the user entry point. We call it in case it
                 @ returns. (It's not supposed to.) We reference it through
