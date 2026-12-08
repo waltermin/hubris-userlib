@@ -98,6 +98,8 @@ use core::marker::PhantomData;
 use core::mem::MaybeUninit;
 
 /// Syscall numbers, defined in the Hubris kernel ABI.
+#[repr(u32)]
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum Sysnum {
     Send = 0,
     Recv = 1,
@@ -113,6 +115,52 @@ pub enum Sysnum {
     Post = 11,
     ReplyFault = 12,
     IrqStatus = 13,
+}
+
+impl core::fmt::Display for Sysnum {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let s = match self {
+            Sysnum::Send => "send",
+            Sysnum::Recv => "recv",
+            Sysnum::Reply => "reply",
+            Sysnum::SetTimer => "set_timer",
+            Sysnum::BorrowRead => "borrow_read",
+            Sysnum::BorrowWrite => "borrow_write",
+            Sysnum::BorrowInfo => "borrow_info",
+            Sysnum::IrqControl => "irq_control",
+            Sysnum::Panic => "panic",
+            Sysnum::GetTimer => "get_timer",
+            Sysnum::RefreshTaskId => "refresh_task_id",
+            Sysnum::Post => "post",
+            Sysnum::ReplyFault => "reply_fault",
+            Sysnum::IrqStatus => "irq_status",
+        };
+        f.write_str(s)
+    }
+}
+
+impl TryFrom<u32> for Sysnum {
+    type Error = ();
+
+    fn try_from(x: u32) -> Result<Self, Self::Error> {
+        match x {
+            0 => Ok(Self::Send),
+            1 => Ok(Self::Recv),
+            2 => Ok(Self::Reply),
+            3 => Ok(Self::SetTimer),
+            4 => Ok(Self::BorrowRead),
+            5 => Ok(Self::BorrowWrite),
+            6 => Ok(Self::BorrowInfo),
+            7 => Ok(Self::IrqControl),
+            8 => Ok(Self::Panic),
+            9 => Ok(Self::GetTimer),
+            10 => Ok(Self::RefreshTaskId),
+            11 => Ok(Self::Post),
+            12 => Ok(Self::ReplyFault),
+            13 => Ok(Self::IrqStatus),
+            _ => Err(()),
+        }
+    }
 }
 
 /// Number of (high order) bits in a task ID that are used to indicate
@@ -186,6 +234,12 @@ impl TaskId {
     pub const fn generation(self) -> Gen {
         Gen((self.0 >> Self::INDEX_BITS) as u8)
     }
+
+    /// Derives a new `TaskId` with the same index as `self` and the next
+    /// generation number (wrapping modulo `1 << GEN_BITS`).
+    pub const fn next_generation(self) -> Self {
+        Self::new(self.task_index(), self.generation().next())
+    }
 }
 
 /// In case you need to create a `TaskId` from its bitwise representation in the
@@ -205,11 +259,30 @@ impl From<TaskId> for u16 {
 /// Currently, this type is opaque and is only useful for extracting from
 /// `TaskId`s and comparing, but we could change this if desired.
 #[derive(Copy, Clone, Debug, Hash, Eq, PartialEq, Default)]
+#[repr(transparent)]
 pub struct Gen(u8);
 
 impl Gen {
     /// The starting generation for tasks, in `const` form.
     pub const DEFAULT: Self = Self(0);
+
+    /// Returns the next generation number, wrapping modulo `1 << GEN_BITS`.
+    pub const fn next(self) -> Self {
+        const MASK: u8 = ((1u16 << GEN_BITS) - 1) as u8;
+        Self(self.0.wrapping_add(1) & MASK)
+    }
+}
+
+impl From<u8> for Gen {
+    fn from(x: u8) -> Self {
+        Self(x)
+    }
+}
+
+impl From<Gen> for u8 {
+    fn from(x: Gen) -> Self {
+        x.0
+    }
 }
 
 /// A reference to memory being loaned to the recipient of an IPC.
@@ -304,7 +377,7 @@ impl<'a> From<&'a mut [u8]> for Lease<'a> {
 
 bitflags::bitflags! {
     /// Collection of attribute flags for a `Lease`.
-    #[derive(Copy, Clone, Debug)]
+    #[derive(Copy, Clone, Debug, Eq, PartialEq)]
     #[repr(transparent)]
     pub struct LeaseAttributes: u32 {
         const READ = 1 << 0;
@@ -391,7 +464,7 @@ impl From<ResponseCode> for u32 {
 ///
 /// You can update your record of the peer's generation using
 /// [`TaskDeath::new_generation`].
-#[derive(Copy, Clone, Debug)]
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub struct TaskDeath {
     now: Gen,
 }
@@ -446,11 +519,11 @@ pub struct Message<'a> {
 
 /// Error type used with [`Message`] to indicate that a message wouldn't fit
 /// in our buffer.
-#[derive(Copy, Clone, Debug)]
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub struct Truncated;
 
 /// Information about a task's timer.
-#[derive(Copy, Clone, Debug)]
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub struct TimerSettings {
     /// Current timestamp, in kernel ticks since restart.
     pub now: u64,
@@ -461,7 +534,7 @@ pub struct TimerSettings {
 }
 
 /// Information about borrowed memory, provided by a lease from a sending task.
-#[derive(Copy, Clone, Debug)]
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub struct BorrowInfo {
     /// Our access to the memory.
     pub atts: LeaseAttributes,
@@ -471,7 +544,7 @@ pub struct BorrowInfo {
 
 /// Error type used in IPC servers to trigger the [`sys_reply_fault`] syscall,
 /// inducing a panic in a client.
-#[derive(Copy, Clone, Debug)]
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum ReplyFaultReason {
     /// The message indicated some operation number that is unknown to the
     /// server -- which almost certainly indicates that the client intended the
@@ -498,6 +571,22 @@ pub enum ReplyFaultReason {
     /// is not available to them due to mandatory access control or other type
     /// of access validation.
     AccessViolation = 5,
+}
+
+impl TryFrom<u32> for ReplyFaultReason {
+    type Error = ();
+
+    fn try_from(x: u32) -> Result<Self, Self::Error> {
+        match x {
+            0 => Ok(Self::UndefinedOperation),
+            1 => Ok(Self::BadMessageSize),
+            2 => Ok(Self::BadMessageContents),
+            3 => Ok(Self::BadLeases),
+            4 => Ok(Self::ReplyBufferTooSmall),
+            5 => Ok(Self::AccessViolation),
+            _ => Err(()),
+        }
+    }
 }
 
 /// Requests that the CPU spin waiting for an interrupt, if possible.
@@ -1003,6 +1092,15 @@ pub fn send_with_retry_on_death(
 ///////////////////////////////////////////////////////////////////////////////
 // Rust panic support.
 
+/// Maximum length (in UTF-8 bytes, not characters) of the panic message string
+/// captured when the `panic-messages` feature is enabled. Any panic message
+/// exceeding this length will be truncated, and thus might not end on a valid
+/// UTF-8 code point boundary.
+///
+/// Kept at power-of-two-minus-1 so that it plus the `IN_PANIC` flag occupy a
+/// convenient power of two (128 bytes) of static RAM.
+pub const PANIC_MESSAGE_MAX_LEN: usize = 127;
+
 // The panic features are mutually exclusive. Catch conflicting combinations
 // here with a clear message rather than silently letting one win.
 #[cfg(any(
@@ -1090,21 +1188,13 @@ cfg_if::cfg_if! {
             }
             IN_PANIC.store(true, Ordering::Relaxed);
 
-            /// Number of UTF-8 bytes (not characters!) reserved for panic
-            /// messages. Any panic message that exceeds this will be truncated,
-            /// and thus might not be valid UTF-8. Larger values burn more
-            /// static RAM.
-            ///
-            /// I suggest keeping this power-of-two-minus-1 so that it plus the
-            /// IN_PANIC flag are a convenient power of two.
-            const PANIC_MESSAGE_MAX: usize = 127;
             /// The actual reserved buffer.
-            static mut PANIC_BUFFER: [u8; PANIC_MESSAGE_MAX] = [0; PANIC_MESSAGE_MAX];
+            static mut PANIC_BUFFER: [u8; PANIC_MESSAGE_MAX_LEN] = [0; PANIC_MESSAGE_MAX_LEN];
 
             /// A writer that spits bytes into a limited-length buffer.
             struct LimitedWriter {
                 /// The output.
-                buf: &'static mut [u8; PANIC_MESSAGE_MAX],
+                buf: &'static mut [u8; PANIC_MESSAGE_MAX_LEN],
                 /// The position, which may be past the end of the buffer, in
                 /// which case we don't produce more output.
                 pos: usize,
