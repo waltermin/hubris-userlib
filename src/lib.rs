@@ -311,6 +311,21 @@ struct AbiLease {
     length: usize,
 }
 
+// The `AbiLease` type is fundamental to the ABI! We very much want to ensure
+// that it never breaks. This const assert checks that.
+#[cfg(target_pointer_width = "32")]
+const _ENSURE_32BIT_ABI_UNCHANGED: () = const {
+    use core::mem;
+    // The size is correct
+    assert!(mem::size_of::<AbiLease>() == 12);
+    // The align is correct
+    assert!(mem::align_of::<AbiLease>() == 4);
+    // The offset of all fields are unchanged
+    assert!(mem::offset_of!(AbiLease, attributes) == 0);
+    assert!(mem::offset_of!(AbiLease, base_address) == 4);
+    assert!(mem::offset_of!(AbiLease, length) == 8);
+};
+
 /// Response code returned from most syscalls.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 #[repr(transparent)]
