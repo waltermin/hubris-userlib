@@ -11,7 +11,7 @@ fn main() {
     let version = std::env::var("CARGO_PKG_VERSION").unwrap();
     let n = version.len();
     let versionfile = format!("
-        #[link_section = \".hubris_abi_version\"]
+        #[cfg_attr(target_os = \"none\", link_section = \".hubris_abi_version\")]
         #[used]
         static HUBRIS_API_VERSION: [u8; {n}+1] = *b\"{version}\0\";
         ");
