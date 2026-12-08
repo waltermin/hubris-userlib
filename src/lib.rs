@@ -497,6 +497,75 @@ pub enum MessageOrNotification<'a> {
     Notification(u32),
 }
 
+/// Bitmask representing notifications from the kernel.
+///
+/// The raw notification bits are available via [`Self::get_raw_bits`], while
+/// the higher-level methods make it harder to misuse notifications in the
+/// presence of spurious wakeups.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[repr(transparent)]
+pub struct NotificationBits(u32);
+
+impl NotificationBits {
+    /// Wraps a raw `u32` notification bitmask.
+    #[inline]
+    pub const fn new(bits: u32) -> Self {
+        Self(bits)
+    }
+
+    /// Returns the raw notification bitmask.
+    #[inline]
+    pub const fn get_raw_bits(&self) -> u32 {
+        self.0
+    }
+
+    /// Checks if a condition signaled by notification bits holds.
+    ///
+    /// The `cond` function should verify the underlying condition, and as an
+    /// optimization will only be called if any bits set in `mask` are also set
+    /// in `self`. This double-check is important because notification bits can
+    /// potentially be set even if the underlying condition is not true, such
+    /// as with extra pended interrupts or inter-task use of [`sys_post`].
+    ///
+    /// If you find yourself passing `|| true` here, see
+    /// [`Self::check_notification_mask`].
+    #[inline]
+    pub fn check_condition<F: FnOnce() -> bool>(&self, mask: u32, cond: F) -> bool {
+        self.check_notification_mask(mask) && cond()
+    }
+
+    /// Checks whether any bit in the given notification mask is active.
+    ///
+    /// Notifications may occur spuriously; it is recommended to use
+    /// [`Self::check_condition`] instead if there is a way to verify that the
+    /// event has actually occurred.
+    #[inline]
+    pub const fn check_notification_mask(&self, mask: u32) -> bool {
+        (self.0 & mask) != 0
+    }
+
+    /// Checks whether a timer appears to have gone off, because `timer_mask`
+    /// is set and the kernel timer is no longer armed.
+    #[inline]
+    pub fn has_timer_fired(&self, timer_mask: u32) -> bool {
+        self.check_condition(timer_mask, || sys_get_timer().alarm.is_none())
+    }
+}
+
+impl From<u32> for NotificationBits {
+    #[inline]
+    fn from(bits: u32) -> Self {
+        Self(bits)
+    }
+}
+
+impl From<NotificationBits> for u32 {
+    #[inline]
+    fn from(bits: NotificationBits) -> Self {
+        bits.0
+    }
+}
+
 /// Information about a received message.
 #[derive(Debug)]
 pub struct Message<'a> {
