@@ -1154,6 +1154,21 @@ pub fn sleep_for(ticks: u64) {
     sleep_until(deadline);
 }
 
+/// Halt the task permanently, opting out of automatic supervisor restart.
+///
+/// This causes the task to be detected as "dead" in humility.
+///
+/// Sleeping with all bits in the notification mask clear means we should never
+/// be notified --- and if one never wakes up, the difference between sleeping
+/// and dying seems kind of irrelevant. But, `rustc` doesn't realize that this
+/// should never return, so we stick it in a `loop` anyway so this function can
+/// return `!`.
+pub fn halt() -> ! {
+    loop {
+        sys_recv_notification(0);
+    }
+}
+
 ///////////////////////////////////////////////////////////////////////////////
 // Rust panic support.
 
