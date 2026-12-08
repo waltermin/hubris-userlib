@@ -1,6 +1,12 @@
 use core::arch::{asm, global_asm};
 use core::mem::MaybeUninit;
-use crate::{Lease, AbiLease, TaskId, Sysnum, TaskDeath, Truncated, ResponseCode, Message, MessageOrNotification, TimerSettings, ReplyFaultReason, LeaseAttributes};
+
+use super::Arch;
+use crate::{
+    AbiLease, BorrowInfo, Lease, LeaseAttributes, Message,
+    MessageOrNotification, ReplyFaultReason, ResponseCode, Sysnum, TaskDeath,
+    TaskId, TimerSettings, Truncated,
+};
 
 #[cfg(feature = "startup")]
 extern "Rust" {
@@ -14,65 +20,403 @@ extern "C" {
     fn _start() -> !;
 }
 
-pub(crate) fn idle() {
-    // Safety: `wfi` only pauses the core until an interrupt arrives and does
-    // not touch memory, the stack, or condition flags.
-    unsafe {
-        asm!("wfi", options(nomem, nostack, preserves_flags));
-    }
-}
+/// The ARM M-profile implementation of the task's architecture interface.
+pub(crate) struct ArmM;
 
-#[inline(always)]
-pub fn sys_send(
-    target: TaskId,
-    operation: u16,
-    outgoing: &[u8],
-    incoming: &mut [u8],
-    leases: &mut [Lease<'_>],
-) -> Result<(ResponseCode, usize), TaskDeath> {
-    let target_and_operation = u32::from(target.0) << 16
-            | u32::from(operation);
-    let ret64 = unsafe {
-        userlib_sys_send_stub(
-            target_and_operation,
-            outgoing.as_ptr(),
-            outgoing.len(),
-            incoming.as_mut_ptr(),
-            incoming.len(),
-            leases.as_mut_ptr().cast(),
-            leases.len(),
-        )
-    };
-    let retval = ResponseCode(ret64 as u32);
-    if let Ok(e) = TaskDeath::try_from(retval) {
-        Err(e)
-    } else {
-        Ok((retval, (ret64 >> 32) as usize))
+impl Arch for ArmM {
+    #[inline(always)]
+    fn idle() {
+        // Safety: `wfi` only pauses the core until an interrupt arrives and
+        // does not touch memory, the stack, or condition flags.
+        unsafe {
+            asm!("wfi", options(nomem, nostack, preserves_flags));
+        }
     }
-}
 
-#[inline(always)]
-pub fn sys_send_to_kernel(
-    operation: u16,
-    outgoing: &[u8],
-    incoming: &mut [u8],
-    leases: &mut [Lease<'_>],
-) -> (ResponseCode, usize) {
-    let target_and_operation = u32::from(TaskId::KERNEL.0) << 16
-            | u32::from(operation);
-    let ret64 = unsafe {
-        userlib_sys_send_stub(
-            target_and_operation,
-            outgoing.as_ptr(),
-            outgoing.len(),
-            incoming.as_mut_ptr(),
-            incoming.len(),
-            leases.as_mut_ptr().cast(),
-            leases.len(),
-        )
-    };
-    let retval = ResponseCode(ret64 as u32);
-    (retval, (ret64 >> 32) as usize)
+    #[inline(always)]
+    fn panic(msg: &[u8]) -> ! {
+        unsafe { userlib_sys_panic_stub(msg.as_ptr(), msg.len()) }
+    }
+
+    #[inline(always)]
+    fn send(
+        target: TaskId,
+        operation: u16,
+        outgoing: &[u8],
+        incoming: &mut [u8],
+        leases: &mut [Lease<'_>],
+    ) -> Result<(ResponseCode, usize), TaskDeath> {
+        let target_and_operation =
+            u32::from(target.0) << 16 | u32::from(operation);
+        let ret64 = unsafe {
+            userlib_sys_send_stub(
+                target_and_operation,
+                outgoing.as_ptr(),
+                outgoing.len(),
+                incoming.as_mut_ptr(),
+                incoming.len(),
+                leases.as_mut_ptr().cast(),
+                leases.len(),
+            )
+        };
+        let retval = ResponseCode(ret64 as u32);
+        if let Ok(e) = TaskDeath::try_from(retval) {
+            Err(e)
+        } else {
+            Ok((retval, (ret64 >> 32) as usize))
+        }
+    }
+
+    #[inline(always)]
+    fn send_to_kernel(
+        operation: u16,
+        outgoing: &[u8],
+        incoming: &mut [u8],
+        leases: &mut [Lease<'_>],
+    ) -> (ResponseCode, usize) {
+        let target_and_operation =
+            u32::from(TaskId::KERNEL.0) << 16 | u32::from(operation);
+        let ret64 = unsafe {
+            userlib_sys_send_stub(
+                target_and_operation,
+                outgoing.as_ptr(),
+                outgoing.len(),
+                incoming.as_mut_ptr(),
+                incoming.len(),
+                leases.as_mut_ptr().cast(),
+                leases.len(),
+            )
+        };
+        let retval = ResponseCode(ret64 as u32);
+        (retval, (ret64 >> 32) as usize)
+    }
+
+    #[inline(always)]
+    fn recv<'a>(
+        incoming: &'a mut [MaybeUninit<u8>],
+        notification_mask: u32,
+        from: Option<TaskId>,
+    ) -> Result<MessageOrNotification<'a>, TaskDeath> {
+        let mut out = MaybeUninit::<AbiRecvMessage>::uninit();
+        let retval = unsafe {
+            userlib_sys_recv_stub(
+                incoming.as_mut_ptr().cast(),
+                incoming.len(),
+                notification_mask,
+                from.map(|tid| 0x8000_0000 | u32::from(tid.0)).unwrap_or(0),
+                out.as_mut_ptr(),
+            )
+        };
+
+        // Safety: our asm stub is responsible for fully initializing this
+        // struct whether we succeed or fail.
+        let retval = ResponseCode(retval);
+        if let Ok(e) = TaskDeath::try_from(retval) {
+            return Err(e);
+        }
+        let rm = unsafe { out.assume_init() };
+        if rm.sender as u16 == u16::from(TaskId::KERNEL) {
+            Ok(MessageOrNotification::Notification(
+                rm.operation_or_notification,
+            ))
+        } else {
+            let data = if rm.sent_length <= incoming.len() {
+                unsafe {
+                    Ok(core::slice::from_raw_parts(
+                        incoming.as_ptr().cast(),
+                        rm.sent_length,
+                    ))
+                }
+            } else {
+                Err(Truncated)
+            };
+            Ok(MessageOrNotification::Message(Message {
+                sender: TaskId(rm.sender as u16),
+                operation: rm.operation_or_notification as u16,
+                data,
+                reply_capacity: rm.reply_capacity,
+                lease_count: rm.lease_count,
+            }))
+        }
+    }
+
+    #[inline(always)]
+    fn recv_msg<'a>(
+        incoming: &'a mut [MaybeUninit<u8>],
+        from: Option<TaskId>,
+    ) -> Result<Message<'a>, TaskDeath> {
+        let mut out = MaybeUninit::<AbiRecvMessage>::uninit();
+        let retval = unsafe {
+            userlib_sys_recv_stub(
+                incoming.as_mut_ptr().cast(),
+                incoming.len(),
+                0,
+                from.map(|tid| 0x8000_0000 | u32::from(tid.0)).unwrap_or(0),
+                out.as_mut_ptr(),
+            )
+        };
+
+        // Safety: our asm stub is responsible for fully initializing this
+        // struct whether we succeed or fail.
+        let retval = ResponseCode(retval);
+        if let Ok(e) = TaskDeath::try_from(retval) {
+            return Err(e);
+        }
+        let rm = unsafe { out.assume_init() };
+        // We don't need to check the sender, we set the notification mask to 0.
+        let data = if rm.sent_length <= incoming.len() {
+            unsafe {
+                Ok(core::slice::from_raw_parts(
+                    incoming.as_ptr().cast(),
+                    rm.sent_length,
+                ))
+            }
+        } else {
+            Err(Truncated)
+        };
+        Ok(Message {
+            sender: TaskId(rm.sender as u16),
+            operation: rm.operation_or_notification as u16,
+            data,
+            reply_capacity: rm.reply_capacity,
+            lease_count: rm.lease_count,
+        })
+    }
+
+    #[inline(always)]
+    fn recv_open<'a>(
+        incoming: &'a mut [MaybeUninit<u8>],
+        notification_mask: u32,
+    ) -> MessageOrNotification<'a> {
+        let mut out = MaybeUninit::<AbiRecvMessage>::uninit();
+        unsafe {
+            userlib_sys_recv_stub(
+                incoming.as_mut_ptr().cast(),
+                incoming.len(),
+                notification_mask,
+                0,
+                out.as_mut_ptr(),
+            );
+        }
+
+        // Safety: our asm stub is responsible for fully initializing this
+        // struct whether we succeed or fail.
+        let rm = unsafe { out.assume_init() };
+        if rm.sender as u16 == u16::from(TaskId::KERNEL) {
+            MessageOrNotification::Notification(rm.operation_or_notification)
+        } else {
+            let data = if rm.sent_length <= incoming.len() {
+                unsafe {
+                    Ok(core::slice::from_raw_parts(
+                        incoming.as_ptr().cast(),
+                        rm.sent_length,
+                    ))
+                }
+            } else {
+                Err(Truncated)
+            };
+            MessageOrNotification::Message(Message {
+                sender: TaskId(rm.sender as u16),
+                operation: rm.operation_or_notification as u16,
+                data,
+                reply_capacity: rm.reply_capacity,
+                lease_count: rm.lease_count,
+            })
+        }
+    }
+
+    #[inline(always)]
+    fn recv_msg_open<'a>(incoming: &'a mut [MaybeUninit<u8>]) -> Message<'a> {
+        let mut out = MaybeUninit::<AbiRecvMessage>::uninit();
+        unsafe {
+            userlib_sys_recv_stub(
+                incoming.as_mut_ptr().cast(),
+                incoming.len(),
+                0, // notification mask
+                0, // specific sender
+                out.as_mut_ptr(),
+            );
+        }
+
+        // Safety: our asm stub is responsible for fully initializing this
+        // struct whether we succeed or fail.
+        let rm = unsafe { out.assume_init() };
+        // We don't need to check the sender, we set notification mask to 0.
+        let data = if rm.sent_length <= incoming.len() {
+            unsafe {
+                Ok(core::slice::from_raw_parts(
+                    incoming.as_ptr().cast(),
+                    rm.sent_length,
+                ))
+            }
+        } else {
+            Err(Truncated)
+        };
+        Message {
+            sender: TaskId(rm.sender as u16),
+            operation: rm.operation_or_notification as u16,
+            data,
+            reply_capacity: rm.reply_capacity,
+            lease_count: rm.lease_count,
+        }
+    }
+
+    #[inline(always)]
+    fn recv_notification(notification_mask: u32) -> u32 {
+        let mut out = MaybeUninit::<AbiRecvMessage>::uninit();
+        let retval = unsafe {
+            userlib_sys_recv_stub(
+                core::ptr::null_mut(),
+                0,
+                notification_mask,
+                0x8000_0000 | u32::from(TaskId::KERNEL.0),
+                out.as_mut_ptr(),
+            )
+        };
+
+        // This can't actually fail.
+        let _ = retval;
+
+        let rm = unsafe { out.assume_init() };
+        rm.operation_or_notification
+    }
+
+    #[inline(always)]
+    fn reply(sender: TaskId, code: ResponseCode, message: &[u8]) {
+        unsafe {
+            userlib_sys_reply_stub(
+                sender.0 as u32,
+                code.0,
+                message.as_ptr(),
+                message.len(),
+            )
+        }
+    }
+
+    #[inline(always)]
+    fn reply_fault(sender: TaskId, reason: ReplyFaultReason) {
+        unsafe { userlib_sys_reply_fault_stub(sender.0 as u32, reason as u32) }
+    }
+
+    #[inline(always)]
+    fn set_timer(deadline: Option<u64>, notifications: u32) {
+        let raw_deadline = deadline.unwrap_or(0);
+        unsafe {
+            userlib_sys_set_timer_stub(
+                deadline.is_some() as u32,
+                raw_deadline as u32,
+                (raw_deadline >> 32) as u32,
+                notifications,
+            )
+        }
+    }
+
+    #[inline(always)]
+    fn get_timer() -> TimerSettings {
+        let out = unsafe { userlib_sys_get_timer_stub() };
+
+        TimerSettings {
+            now: u64::from(out.now[0]) | u64::from(out.now[1]) << 32,
+            alarm: if out.deadline_set != 0 {
+                Some((
+                    u64::from(out.deadline[0])
+                        | u64::from(out.deadline[1]) << 32,
+                    out.notification,
+                ))
+            } else {
+                None
+            },
+        }
+    }
+
+    #[inline(always)]
+    fn enable_irq(bits: u32) {
+        unsafe { userlib_sys_irq_control_stub(bits, 1) }
+    }
+
+    #[inline(always)]
+    fn enable_irq_and_clear_pending(bits: u32) {
+        unsafe { userlib_sys_irq_control_stub(bits, 0b11) }
+    }
+
+    #[inline(always)]
+    fn borrow_read(
+        lender: TaskId,
+        index: usize,
+        offset: usize,
+        dest: &mut [u8],
+    ) -> Option<usize> {
+        let info64 = unsafe {
+            userlib_sys_borrow_read_stub(
+                lender.0 as u32,
+                index as u32,
+                offset as u32,
+                dest.as_mut_ptr(),
+                dest.len(),
+            )
+        };
+        if info64 as u32 == 0 {
+            Some((info64 >> 32) as usize)
+        } else {
+            None
+        }
+    }
+
+    #[inline(always)]
+    fn borrow_write(
+        lender: TaskId,
+        index: usize,
+        offset: usize,
+        src: &[u8],
+    ) -> Option<usize> {
+        let info64 = unsafe {
+            userlib_sys_borrow_write_stub(
+                lender.0 as u32,
+                index as u32,
+                offset as u32,
+                src.as_ptr(),
+                src.len(),
+            )
+        };
+        if info64 as u32 == 0 {
+            Some((info64 >> 32) as usize)
+        } else {
+            None
+        }
+    }
+
+    #[inline(always)]
+    fn borrow_info(lender: TaskId, index: usize) -> Option<BorrowInfo> {
+        let mut info = MaybeUninit::uninit();
+        unsafe {
+            userlib_sys_borrow_info_stub(
+                lender.0 as u32,
+                index as u32,
+                info.as_mut_ptr(),
+            )
+        }
+        let info = unsafe { info.assume_init() };
+
+        if info.rc == 0 {
+            Some(BorrowInfo {
+                atts: LeaseAttributes::from_bits_truncate(info.atts),
+                len: info.len as usize,
+            })
+        } else {
+            None
+        }
+    }
+
+    #[inline(always)]
+    fn post(task: TaskId, notifications: u32) -> Result<(), TaskDeath> {
+        let rc = unsafe { userlib_sys_post_stub(task.0 as u32, notifications) };
+        let retval = ResponseCode(rc);
+        if let Ok(e) = TaskDeath::try_from(retval) {
+            Err(e)
+        } else {
+            Ok(())
+        }
+    }
 }
 
 cfg_if::cfg_if! {
@@ -212,198 +556,6 @@ struct AbiRecvMessage {
     lease_count: usize,
 }
 
-#[inline(always)]
-pub fn sys_recv(
-    incoming: &mut [MaybeUninit<u8>],
-    notification_mask: u32,
-    from: Option<TaskId>,
-) -> Result<MessageOrNotification<'_>, TaskDeath> {
-    let mut out = MaybeUninit::<AbiRecvMessage>::uninit();
-    let retval = unsafe {
-        userlib_sys_recv_stub(
-            incoming.as_mut_ptr().cast(),
-            incoming.len(),
-            notification_mask,
-            from.map(|tid| 0x8000_0000 | u32::from(tid.0)).unwrap_or(0),
-            out.as_mut_ptr(),
-        )
-    };
-
-    // Safety: our asm stub is responsible for fully initializing this struct
-    // whether we succeed or fail.
-    let retval = ResponseCode(retval);
-    if let Ok(e) = TaskDeath::try_from(retval) {
-        return Err(e);
-    }
-    let rm = unsafe { out.assume_init() };
-    if rm.sender as u16 == u16::from(TaskId::KERNEL) {
-        Ok(MessageOrNotification::Notification(rm.operation_or_notification))
-    } else {
-        let data = if rm.sent_length <= incoming.len() {
-            unsafe {
-                Ok(core::slice::from_raw_parts(
-                        incoming.as_ptr().cast(),
-                        rm.sent_length,
-                ))
-            }
-        } else {
-            Err(Truncated)
-        };
-        Ok(MessageOrNotification::Message(Message {
-            sender: TaskId(rm.sender as u16),
-            operation: rm.operation_or_notification as u16,
-            data,
-            reply_capacity: rm.reply_capacity,
-            lease_count: rm.lease_count,
-        }))
-    }
-}
-
-#[inline(always)]
-pub fn sys_recv_msg(
-    incoming: &mut [MaybeUninit<u8>],
-    from: Option<TaskId>,
-) -> Result<Message<'_>, TaskDeath> {
-    let mut out = MaybeUninit::<AbiRecvMessage>::uninit();
-    let retval = unsafe {
-        userlib_sys_recv_stub(
-            incoming.as_mut_ptr().cast(),
-            incoming.len(),
-            0,
-            from.map(|tid| 0x8000_0000 | u32::from(tid.0)).unwrap_or(0),
-            out.as_mut_ptr(),
-        )
-    };
-
-    // Safety: our asm stub is responsible for fully initializing this struct
-    // whether we succeed or fail.
-    let retval = ResponseCode(retval);
-    if let Ok(e) = TaskDeath::try_from(retval) {
-        return Err(e);
-    }
-    let rm = unsafe { out.assume_init() };
-    // We don't need to check the sender, we set the notification mask to 0.
-    let data = if rm.sent_length <= incoming.len() {
-        unsafe {
-            Ok(core::slice::from_raw_parts(
-                    incoming.as_ptr().cast(),
-                    rm.sent_length,
-            ))
-        }
-    } else {
-        Err(Truncated)
-    };
-    Ok(Message {
-        sender: TaskId(rm.sender as u16),
-        operation: rm.operation_or_notification as u16,
-        data,
-        reply_capacity: rm.reply_capacity,
-        lease_count: rm.lease_count,
-    })
-}
-
-#[inline(always)]
-pub fn sys_recv_open(
-    incoming: &mut [MaybeUninit<u8>],
-    notification_mask: u32,
-) -> MessageOrNotification<'_> {
-    let mut out = MaybeUninit::<AbiRecvMessage>::uninit();
-    unsafe {
-        userlib_sys_recv_stub(
-            incoming.as_mut_ptr().cast(),
-            incoming.len(),
-            notification_mask,
-            0,
-            out.as_mut_ptr(),
-        );
-    }
-
-    // Safety: our asm stub is responsible for fully initializing this struct
-    // whether we succeed or fail.
-    let rm = unsafe { out.assume_init() };
-    if rm.sender as u16 == u16::from(TaskId::KERNEL) {
-        MessageOrNotification::Notification(rm.operation_or_notification)
-    } else {
-        let data = if rm.sent_length <= incoming.len() {
-            unsafe {
-                Ok(core::slice::from_raw_parts(
-                        incoming.as_ptr().cast(),
-                        rm.sent_length,
-                ))
-            }
-        } else {
-            Err(Truncated)
-        };
-        MessageOrNotification::Message(Message {
-            sender: TaskId(rm.sender as u16),
-            operation: rm.operation_or_notification as u16,
-            data,
-            reply_capacity: rm.reply_capacity,
-            lease_count: rm.lease_count,
-        })
-    }
-}
-
-#[inline(always)]
-pub fn sys_recv_msg_open(
-    incoming: &mut [MaybeUninit<u8>],
-) -> Message<'_> {
-    let mut out = MaybeUninit::<AbiRecvMessage>::uninit();
-    unsafe {
-        userlib_sys_recv_stub(
-            incoming.as_mut_ptr().cast(),
-            incoming.len(),
-            0, // notification mask
-            0, // specific sender
-            out.as_mut_ptr(),
-        );
-    }
-
-    // Safety: our asm stub is responsible for fully initializing this struct
-    // whether we succeed or fail.
-    let rm = unsafe { out.assume_init() };
-    // We don't need to check the sender, we set notification mask to 0.
-    let data = if rm.sent_length <= incoming.len() {
-        unsafe {
-            Ok(core::slice::from_raw_parts(
-                    incoming.as_ptr().cast(),
-                    rm.sent_length,
-            ))
-        }
-    } else {
-        Err(Truncated)
-    };
-    Message {
-        sender: TaskId(rm.sender as u16),
-        operation: rm.operation_or_notification as u16,
-        data,
-        reply_capacity: rm.reply_capacity,
-        lease_count: rm.lease_count,
-    }
-}
-
-#[inline(always)]
-pub fn sys_recv_notification(
-    notification_mask: u32,
-) -> u32 {
-    let mut out = MaybeUninit::<AbiRecvMessage>::uninit();
-    let retval = unsafe {
-        userlib_sys_recv_stub(
-            core::ptr::null_mut(),
-            0,
-            notification_mask,
-            0x8000_0000 | u32::from(TaskId::KERNEL.0),
-            out.as_mut_ptr(),
-        )
-    };
-
-    // This can't actually fail.
-    let _ = retval;
-
-    let rm = unsafe { out.assume_init() };
-    rm.operation_or_notification
-}
-
 cfg_if::cfg_if! {
     if #[cfg(any(armv7m, armv8m_main))] {
         global_asm!("
@@ -523,22 +675,6 @@ cfg_if::cfg_if! {
     }
 }
 
-#[inline(always)]
-pub fn sys_reply(
-    sender: TaskId,
-    code: ResponseCode,
-    message: &[u8],
-) {
-    unsafe {
-        userlib_sys_reply_stub(
-            sender.0 as u32,
-            code.0,
-            message.as_ptr(),
-            message.len(),
-        )
-    }
-}
-
 cfg_if::cfg_if! {
     if #[cfg(any(armv7m, armv8m_main))] {
         global_asm!("
@@ -625,19 +761,6 @@ cfg_if::cfg_if! {
     }
 }
 
-#[inline(always)]
-pub fn sys_reply_fault(
-    sender: TaskId,
-    reason: ReplyFaultReason,
-) {
-    unsafe {
-        userlib_sys_reply_fault_stub(
-            sender.0 as u32,
-            reason as u32,
-        )
-    }
-}
-
 cfg_if::cfg_if! {
     if #[cfg(any(armv7m, armv8m_main))] {
         global_asm!("
@@ -713,12 +836,6 @@ cfg_if::cfg_if! {
         ",
             sysnum = const Sysnum::ReplyFault as u32,
         );
-    }
-}
-
-pub fn sys_panic(msg: &[u8]) -> ! {
-    unsafe {
-        userlib_sys_panic_stub(msg.as_ptr(), msg.len())
     }
 }
 
@@ -878,26 +995,6 @@ cfg_if::cfg_if! {
         );
     }
 }
-pub fn sys_set_timer(
-    deadline: Option<u64>,
-    notifications: u32,
-) {
-    let raw_deadline = deadline.unwrap_or(0);
-    unsafe {
-        userlib_sys_set_timer_stub(
-            deadline.is_some() as u32,
-            raw_deadline as u32,
-            (raw_deadline >> 32) as u32,
-            notifications,
-        )
-    }
-}
-
-/// A version of `TimerSettings` with its fields in exactly the order of the
-/// return registers after a `get-timer` call.
-///
-/// This ensures that we can blit the return registers into this directly from
-/// the asm stub, without having to think too much.
 #[repr(C)]
 struct AbiTimerSettings {
     now: [u32; 2],
@@ -905,26 +1002,6 @@ struct AbiTimerSettings {
     deadline: [u32; 2],
     notification: u32,
 }
-
-#[inline(always)]
-pub fn sys_get_timer() -> TimerSettings {
-    let out = unsafe {
-        userlib_sys_get_timer_stub()
-    };
-
-    TimerSettings {
-        now: u64::from(out.now[0]) | u64::from(out.now[1]) << 32,
-        alarm: if out.deadline_set != 0 {
-            Some((
-                u64::from(out.deadline[0]) | u64::from(out.deadline[1]) << 32,
-                out.notification,
-            ))
-        } else {
-            None
-        },
-    }
-}
-
 
 cfg_if::cfg_if! {
     if #[cfg(any(armv7m, armv8m_main))] {
@@ -1016,20 +1093,6 @@ cfg_if::cfg_if! {
         );
     }
 }
-#[inline(always)]
-pub fn sys_enable_irq(bits: u32) {
-    unsafe {
-        userlib_sys_irq_control_stub(bits, 1)
-    }
-}
-
-#[inline(always)]
-pub fn sys_enable_irq_and_clear_pending(bits: u32) {
-    unsafe {
-        userlib_sys_irq_control_stub(bits, 0b11)
-    }
-}
-
 cfg_if::cfg_if! {
     if #[cfg(any(armv7m, armv8m_main))] {
         global_asm!("
@@ -1114,78 +1177,6 @@ struct AbiBorrowInfo {
     atts: u32,
     len: u32,
 }
-
-#[inline(always)]
-pub fn sys_borrow_read(
-    lender: TaskId,
-    index: usize,
-    offset: usize,
-    dest: &mut [u8],
-) -> Option<usize> {
-    let info64 = unsafe {
-        userlib_sys_borrow_read_stub(
-            lender.0 as u32,
-            index as u32,
-            offset as u32,
-            dest.as_mut_ptr(),
-            dest.len(),
-        )
-    };
-    if info64 as u32 == 0 {
-        Some((info64 >> 32) as usize)
-    } else {
-        None
-    }
-}
-
-#[inline(always)]
-pub fn sys_borrow_write(
-    lender: TaskId,
-    index: usize,
-    offset: usize,
-    src: &[u8],
-) -> Option<usize> {
-    let info64 = unsafe {
-        userlib_sys_borrow_write_stub(
-            lender.0 as u32,
-            index as u32,
-            offset as u32,
-            src.as_ptr(),
-            src.len(),
-        )
-    };
-    if info64 as u32 == 0 {
-        Some((info64 >> 32) as usize)
-    } else {
-        None
-    }
-}
-
-#[inline(always)]
-pub fn sys_borrow_info(
-    lender: TaskId,
-    index: usize,
-) -> Option<crate::BorrowInfo> {
-    let mut info = MaybeUninit::uninit();
-    unsafe {
-        userlib_sys_borrow_info_stub(
-            lender.0 as u32,
-            index as u32,
-            info.as_mut_ptr(),
-        )
-    }
-    let info = unsafe { info.assume_init() };
-
-    if info.rc == 0 {
-        Some(crate::BorrowInfo {
-            atts: LeaseAttributes::from_bits_truncate(info.atts),
-            len: info.len as usize,
-        })
-    } else {
-        None
-    }
-}
-
 
 cfg_if::cfg_if! {
     if #[cfg(any(armv7m, armv8m_main))] {
@@ -1476,21 +1467,6 @@ cfg_if::cfg_if! {
         ",
             sysnum = const Sysnum::BorrowInfo as u32,
         );
-    }
-}
-
-pub fn sys_post(task: TaskId, notifications: u32) -> Result<(), TaskDeath> {
-    let rc = unsafe {
-        userlib_sys_post_stub(
-            task.0 as u32,
-            notifications,
-        )
-    };
-    let retval = ResponseCode(rc);
-    if let Ok(e) = TaskDeath::try_from(retval) {
-        Err(e)
-    } else {
-        Ok(())
     }
 }
 
