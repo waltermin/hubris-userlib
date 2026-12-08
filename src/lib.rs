@@ -139,6 +139,13 @@ impl TaskId {
     /// `kipc` crate for details).
     pub const KERNEL: TaskId = Self(!0);
 
+    /// Number of (low order) bits in a task ID used to represent task index,
+    /// rather than generation number.
+    pub const INDEX_BITS: u32 = 16 - GEN_BITS;
+
+    /// Derived mask of the index bits portion.
+    pub const INDEX_MASK: u16 = (1 << Self::INDEX_BITS) - 1;
+
     /// Creates a `TaskId` binary representation from an index and generation.
     ///
     /// If you find yourself passing a generation of zero, see [`TaskId::gen0`].
@@ -150,7 +157,7 @@ impl TaskId {
     /// really must be dynamic) the `hubris_num_tasks` crate for validating
     /// them.
     pub const fn new(task_index: u16, generation: Gen) -> Self {
-        Self(task_index & ((1 << GEN_BITS) - 1) | ((generation.0 as u16) << (16 - GEN_BITS)))
+        Self((task_index & Self::INDEX_MASK) | ((generation.0 as u16) << Self::INDEX_BITS))
     }
 
     /// Produces a `TaskId` for the given index, with generation zero.
@@ -169,12 +176,12 @@ impl TaskId {
 
     /// Extracts the task index from this `TaskId`.
     pub const fn task_index(self) -> u16 {
-        self.0 & ((1 << GEN_BITS) - 1)
+        self.0 & Self::INDEX_MASK
     }
 
     /// Extracts the generation from this `TaskId`.
     pub const fn generation(self) -> Gen {
-        Gen((self.0 >> (16 - GEN_BITS)) as u8)
+        Gen((self.0 >> Self::INDEX_BITS) as u8)
     }
 }
 
