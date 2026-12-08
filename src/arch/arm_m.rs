@@ -157,10 +157,10 @@ cfg_if::cfg_if! {
             mov r7, r11
             push {{r4-r7}}
             .cfi_adjust_cfa_offset 16
-            .cfi_offset r4, -36
-            .cfi_offset r5, -32
-            .cfi_offset r6, -28
-            .cfi_offset r7, -24
+            .cfi_offset r8, -36
+            .cfi_offset r9, -32
+            .cfi_offset r10, -28
+            .cfi_offset r11, -24
 
             @ Materialize the sysnum constant. For Thumb Reasons this has to go through
             @ r4 on the way, so we do this while we still have a bunch of temp registers
@@ -486,10 +486,10 @@ cfg_if::cfg_if! {
             mov r7, r11
             push {{r4-r7}}
             .cfi_adjust_cfa_offset 16
-            .cfi_offset r4, -36
-            .cfi_offset r5, -32
-            .cfi_offset r6, -28
-            .cfi_offset r7, -24
+            .cfi_offset r8, -36
+            .cfi_offset r9, -32
+            .cfi_offset r10, -28
+            .cfi_offset r11, -24
 
             @ Materialize the sysnum constant.
             eors r4, r4
@@ -676,7 +676,7 @@ cfg_if::cfg_if! {
             .cfi_adjust_cfa_offset 12
             .cfi_offset r4, -12
             .cfi_offset r5, -8
-            .cfi_offset, r11, -4
+            .cfi_offset r11, -4
 
             @ Materialize the sysnum constant.
             mov r11, #{sysnum}
@@ -795,16 +795,15 @@ cfg_if::cfg_if! {
             @ task's state at panic easier. (Since the task won't resume, these will never
             @ get popped.)
             push {{r4, r5, lr}}
-            .cfi_adjust_cfa_offset 16
-            .cfi_offset r4, -16
-            .cfi_offset r5, -12
-            .cfi_offset r11, -8
+            .cfi_adjust_cfa_offset 12
+            .cfi_offset r4, -12
+            .cfi_offset r5, -8
             .cfi_offset lr, -4
             mov r4, r11
             .cfi_register r11, r4
             push {{r4}}
-            .cfi_offset r11, -20
             .cfi_adjust_cfa_offset 4
+            .cfi_offset r11, -16
 
             @ Materialize the sysnum constant.
             eors r4, r4
@@ -1349,60 +1348,114 @@ cfg_if::cfg_if! {
     }
 }
 
-global_asm!("
-.section .text.userlib_sys_borrow_write_stub
-.globl userlib_sys_borrow_write_stub
-.type userlib_sys_borrow_write_stub,function
-userlib_sys_borrow_write_stub:
-    .cfi_startproc
+cfg_if::cfg_if! {
+    if #[cfg(any(
+        // It'd sure be nice if we could detect proper thumb2
+        hubris_target = "thumbv7m-none-eabi",
+        hubris_target = "thumbv7em-none-eabi",
+        hubris_target = "thumbv7em-none-eabihf",
+        hubris_target = "thumbv8m.main-none-eabi",
+        hubris_target = "thumbv8m.main-none-eabihf",
+    ))] {
+        global_asm!("
+        .section .text.userlib_sys_borrow_write_stub
+        .globl userlib_sys_borrow_write_stub
+        .type userlib_sys_borrow_write_stub,function
+        userlib_sys_borrow_write_stub:
+            .cfi_startproc
 
-    @ Stash the register values that we'll use to carry arguments.
-    push {{r4-r7}}
-    .cfi_adjust_cfa_offset 16
-    .cfi_offset r4, -16
-    .cfi_offset r5, -12
-    .cfi_offset r6, -8
-    .cfi_offset r7, -4
+            @ Stash the register values that we'll use to carry arguments.
+            push {{r4-r8, r11}}
+            .cfi_adjust_cfa_offset 24
+            .cfi_offset r4, -24
+            .cfi_offset r5, -20
+            .cfi_offset r6, -16
+            .cfi_offset r7, -12
+            .cfi_offset r8, -8
+            .cfi_offset r11, -4
 
-    mov r4, r8
-    mov r5, r11
-    push {{r4-r5}}
-    .cfi_adjust_cfa_offset 8
-    .cfi_offset r8, -24
-    .cfi_offset r11, -20
+            @ Materialize the sysnum constant.
+            mov r11, #{sysnum}
 
-    @ Materialize the sysnum constant.
-    eors r4, r4
-    adds r4, #{sysnum}
-    mov r11, r4
+            @ Move arguments into place.
+            mov r4, r0
+            mov r5, r1
+            mov r6, r2
+            mov r7, r3
+            ldr r8, [sp, #(6 * 4)]
 
-    @ Move arguments into place.
-    ldr r4, [sp, #(6 * 4)]
-    mov r8, r4
+            svc #0
 
-    mov r4, r0
-    mov r5, r1
-    mov r6, r2
-    mov r7, r3
+            @ Copy outputs into place.
+            mov r0, r4
+            mov r1, r5
 
-    svc #0
+            @ Restore the registers.
+            pop {{r4-r8, r11}}
+            .cfi_adjust_cfa_offset -24
+            bx lr
 
-    @ Copy outputs into place.
-    mov r0, r4
-    mov r1, r5
+            .cfi_endproc
+        ",
+            sysnum = const Sysnum::BorrowWrite as u32,
+        );
+    } else {
+        global_asm!("
+        .section .text.userlib_sys_borrow_write_stub
+        .globl userlib_sys_borrow_write_stub
+        .type userlib_sys_borrow_write_stub,function
+        userlib_sys_borrow_write_stub:
+            .cfi_startproc
 
-    @ Restore the registers.
-    pop {{r4-r5}}
-    .cfi_adjust_cfa_offset -8
-    mov r8, r4
-    mov r11, r5
-    pop {{r4-r7}}
-    bx lr
+            @ Stash the register values that we'll use to carry arguments.
+            push {{r4-r7}}
+            .cfi_adjust_cfa_offset 16
+            .cfi_offset r4, -16
+            .cfi_offset r5, -12
+            .cfi_offset r6, -8
+            .cfi_offset r7, -4
 
-    .cfi_endproc
-",
-    sysnum = const Sysnum::BorrowWrite as u32,
-);
+            mov r4, r8
+            mov r5, r11
+            push {{r4-r5}}
+            .cfi_adjust_cfa_offset 8
+            .cfi_offset r8, -24
+            .cfi_offset r11, -20
+
+            @ Materialize the sysnum constant.
+            eors r4, r4
+            adds r4, #{sysnum}
+            mov r11, r4
+
+            @ Move arguments into place.
+            ldr r4, [sp, #(6 * 4)]
+            mov r8, r4
+
+            mov r4, r0
+            mov r5, r1
+            mov r6, r2
+            mov r7, r3
+
+            svc #0
+
+            @ Copy outputs into place.
+            mov r0, r4
+            mov r1, r5
+
+            @ Restore the registers.
+            pop {{r4-r5}}
+            .cfi_adjust_cfa_offset -8
+            mov r8, r4
+            mov r11, r5
+            pop {{r4-r7}}
+            bx lr
+
+            .cfi_endproc
+        ",
+            sysnum = const Sysnum::BorrowWrite as u32,
+        );
+    }
+}
 
 cfg_if::cfg_if! {
     if #[cfg(any(
