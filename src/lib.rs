@@ -227,6 +227,7 @@ impl Gen {
 /// Since a `Lease` borrows the memory in the Rust sense of the term "borrow,"
 /// the task that creates a `Lease` must drop it before it can access the loaned
 /// memory again, at least for writable leases.
+#[derive(Debug)]
 #[repr(transparent)]
 pub struct Lease<'a> {
     inner: AbiLease,
@@ -287,6 +288,18 @@ impl<'a> Lease<'a> {
     }
 }
 
+impl<'a> From<&'a [u8]> for Lease<'a> {
+    fn from(x: &'a [u8]) -> Self {
+        Self::read_only(x)
+    }
+}
+
+impl<'a> From<&'a mut [u8]> for Lease<'a> {
+    fn from(x: &'a mut [u8]) -> Self {
+        Self::read_write(x)
+    }
+}
+
 bitflags::bitflags! {
     /// Collection of attribute flags for a `Lease`.
     #[derive(Copy, Clone, Debug)]
@@ -300,6 +313,7 @@ bitflags::bitflags! {
 }
 
 /// Internal `Lease` memory layout, defined by the Hubris kernel ABI.
+#[derive(Debug)]
 #[repr(C)]
 struct AbiLease {
     /// Attributes of the lease.
@@ -524,7 +538,7 @@ pub fn sys_send(
     operation: u16,
     outgoing: &[u8],
     incoming: &mut [u8],
-    leases: &mut [Lease<'_>],
+    leases: &[Lease<'_>],
 ) -> Result<(ResponseCode, usize), TaskDeath> {
     ArchImpl::send(target, operation, outgoing, incoming, leases)
 }
@@ -542,7 +556,7 @@ pub fn sys_send_to_kernel(
     operation: u16,
     outgoing: &[u8],
     incoming: &mut [u8],
-    leases: &mut [Lease<'_>],
+    leases: &[Lease<'_>],
 ) -> (ResponseCode, usize) {
     ArchImpl::send_to_kernel(operation, outgoing, incoming, leases)
 }
@@ -870,7 +884,7 @@ pub fn send_with_retry_on_death(
     operation: u16,
     outgoing: &[u8],
     incoming: &mut [u8],
-    leases: &mut [Lease<'_>],
+    leases: &[Lease<'_>],
 ) -> (ResponseCode, usize) {
     loop {
         let r = sys_send(tid_holder.get(), operation, outgoing, incoming, leases);

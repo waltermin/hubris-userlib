@@ -28,7 +28,7 @@ impl Arch for Fake {
         operation: u16,
         outgoing: &[u8],
         incoming: &mut [u8],
-        leases: &mut [Lease<'_>],
+        leases: &[Lease<'_>],
     ) -> Result<(ResponseCode, usize), TaskDeath> {
         let _ = (target, operation, outgoing, incoming, leases);
         unimplemented!()
@@ -38,7 +38,7 @@ impl Arch for Fake {
         operation: u16,
         outgoing: &[u8],
         incoming: &mut [u8],
-        leases: &mut [Lease<'_>],
+        leases: &[Lease<'_>],
     ) -> (ResponseCode, usize) {
         let _ = (operation, outgoing, incoming, leases);
         unimplemented!()

@@ -35,7 +35,7 @@ impl Arch for ArmM {
         operation: u16,
         outgoing: &[u8],
         incoming: &mut [u8],
-        leases: &mut [Lease<'_>],
+        leases: &[Lease<'_>],
     ) -> Result<(ResponseCode, usize), TaskDeath> {
         let target_and_operation =
             u32::from(target.0) << 16 | u32::from(operation);
@@ -63,7 +63,7 @@ impl Arch for ArmM {
         operation: u16,
         outgoing: &[u8],
         incoming: &mut [u8],
-        leases: &mut [Lease<'_>],
+        leases: &[Lease<'_>],
     ) -> (ResponseCode, usize) {
         let target_and_operation =
             u32::from(TaskId::KERNEL.0) << 16 | u32::from(operation);

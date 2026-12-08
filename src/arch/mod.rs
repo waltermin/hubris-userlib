@@ -31,14 +31,14 @@ pub(crate) trait Arch {
         operation: u16,
         outgoing: &[u8],
         incoming: &mut [u8],
-        leases: &mut [Lease<'_>],
+        leases: &[Lease<'_>],
     ) -> Result<(ResponseCode, usize), TaskDeath>;
 
     fn send_to_kernel(
         operation: u16,
         outgoing: &[u8],
         incoming: &mut [u8],
-        leases: &mut [Lease<'_>],
+        leases: &[Lease<'_>],
     ) -> (ResponseCode, usize);
 
     fn recv<'a>(
