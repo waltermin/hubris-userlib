@@ -2,6 +2,12 @@
 name = "hubris-userlib"
 version = "0.1.0"
 edition = "2021"
+license = "MPL-2.0"
+description = "syscall library for the Hubris RTOS"
+readme = "README.md"
+repository = "https://github.com/waltermin/hubris-userlib"
+keywords = ["hubris", "rtos", "syscall"]
+categories = ["os", "embedded", "no-std"]
 
 [features]
 default = ["startup", "panic-messages"]
