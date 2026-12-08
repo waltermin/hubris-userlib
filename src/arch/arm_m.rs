@@ -1,4 +1,4 @@
-use core::arch::{asm, global_asm};
+use core::arch::{asm, naked_asm};
 use core::mem::MaybeUninit;
 
 use super::Arch;
@@ -8,19 +8,10 @@ use crate::{
     TaskId, TimerSettings, Truncated,
 };
 
-#[cfg(feature = "startup")]
-extern "Rust" {
-    /// Unresolved symbol for the application main function.
-    fn main() -> !;
-}
-
-#[cfg(feature = "startup")]
-extern "C" {
-    /// Our actual startup routine.
-    fn _start() -> !;
-}
-
 /// The ARM M-profile implementation of the task's architecture interface.
+///
+/// This implementation uses `SVCall` instructions within `#[unsafe(naked)]`
+/// stub functions to interact with the Hubris kernel.
 pub(crate) struct ArmM;
 
 impl Arch for ArmM {
@@ -35,7 +26,7 @@ impl Arch for ArmM {
 
     #[inline(always)]
     fn panic(msg: &[u8]) -> ! {
-        unsafe { userlib_sys_panic_stub(msg.as_ptr(), msg.len()) }
+        unsafe { sys_panic_stub(msg.as_ptr(), msg.len()) }
     }
 
     #[inline(always)]
@@ -49,13 +40,13 @@ impl Arch for ArmM {
         let target_and_operation =
             u32::from(target.0) << 16 | u32::from(operation);
         let ret64 = unsafe {
-            userlib_sys_send_stub(
+            sys_send_stub(
                 target_and_operation,
                 outgoing.as_ptr(),
                 outgoing.len(),
                 incoming.as_mut_ptr(),
                 incoming.len(),
-                leases.as_mut_ptr().cast(),
+                leases.as_ptr().cast(),
                 leases.len(),
             )
         };
@@ -77,13 +68,13 @@ impl Arch for ArmM {
         let target_and_operation =
             u32::from(TaskId::KERNEL.0) << 16 | u32::from(operation);
         let ret64 = unsafe {
-            userlib_sys_send_stub(
+            sys_send_stub(
                 target_and_operation,
                 outgoing.as_ptr(),
                 outgoing.len(),
                 incoming.as_mut_ptr(),
                 incoming.len(),
-                leases.as_mut_ptr().cast(),
+                leases.as_ptr().cast(),
                 leases.len(),
             )
         };
@@ -99,7 +90,7 @@ impl Arch for ArmM {
     ) -> Result<MessageOrNotification<'a>, TaskDeath> {
         let mut out = MaybeUninit::<AbiRecvMessage>::uninit();
         let retval = unsafe {
-            userlib_sys_recv_stub(
+            sys_recv_stub(
                 incoming.as_mut_ptr().cast(),
                 incoming.len(),
                 notification_mask,
@@ -108,12 +99,12 @@ impl Arch for ArmM {
             )
         };
 
-        // Safety: our asm stub is responsible for fully initializing this
-        // struct whether we succeed or fail.
         let retval = ResponseCode(retval);
         if let Ok(e) = TaskDeath::try_from(retval) {
             return Err(e);
         }
+        // Safety: our asm stub is responsible for fully initializing this
+        // struct whether we succeed or fail.
         let rm = unsafe { out.assume_init() };
         if rm.sender as u16 == u16::from(TaskId::KERNEL) {
             Ok(MessageOrNotification::Notification(
@@ -147,7 +138,7 @@ impl Arch for ArmM {
     ) -> Result<Message<'a>, TaskDeath> {
         let mut out = MaybeUninit::<AbiRecvMessage>::uninit();
         let retval = unsafe {
-            userlib_sys_recv_stub(
+            sys_recv_stub(
                 incoming.as_mut_ptr().cast(),
                 incoming.len(),
                 0,
@@ -156,12 +147,12 @@ impl Arch for ArmM {
             )
         };
 
-        // Safety: our asm stub is responsible for fully initializing this
-        // struct whether we succeed or fail.
         let retval = ResponseCode(retval);
         if let Ok(e) = TaskDeath::try_from(retval) {
             return Err(e);
         }
+        // Safety: our asm stub is responsible for fully initializing this
+        // struct whether we succeed or fail.
         let rm = unsafe { out.assume_init() };
         // We don't need to check the sender, we set the notification mask to 0.
         let data = if rm.sent_length <= incoming.len() {
@@ -190,7 +181,7 @@ impl Arch for ArmM {
     ) -> MessageOrNotification<'a> {
         let mut out = MaybeUninit::<AbiRecvMessage>::uninit();
         unsafe {
-            userlib_sys_recv_stub(
+            sys_recv_stub(
                 incoming.as_mut_ptr().cast(),
                 incoming.len(),
                 notification_mask,
@@ -229,7 +220,7 @@ impl Arch for ArmM {
     fn recv_msg_open<'a>(incoming: &'a mut [MaybeUninit<u8>]) -> Message<'a> {
         let mut out = MaybeUninit::<AbiRecvMessage>::uninit();
         unsafe {
-            userlib_sys_recv_stub(
+            sys_recv_stub(
                 incoming.as_mut_ptr().cast(),
                 incoming.len(),
                 0, // notification mask
@@ -265,7 +256,7 @@ impl Arch for ArmM {
     fn recv_notification(notification_mask: u32) -> u32 {
         let mut out = MaybeUninit::<AbiRecvMessage>::uninit();
         let retval = unsafe {
-            userlib_sys_recv_stub(
+            sys_recv_stub(
                 core::ptr::null_mut(),
                 0,
                 notification_mask,
@@ -284,7 +275,7 @@ impl Arch for ArmM {
     #[inline(always)]
     fn reply(sender: TaskId, code: ResponseCode, message: &[u8]) {
         unsafe {
-            userlib_sys_reply_stub(
+            sys_reply_stub(
                 sender.0 as u32,
                 code.0,
                 message.as_ptr(),
@@ -295,14 +286,14 @@ impl Arch for ArmM {
 
     #[inline(always)]
     fn reply_fault(sender: TaskId, reason: ReplyFaultReason) {
-        unsafe { userlib_sys_reply_fault_stub(sender.0 as u32, reason as u32) }
+        unsafe { sys_reply_fault_stub(sender.0 as u32, reason as u32) }
     }
 
     #[inline(always)]
     fn set_timer(deadline: Option<u64>, notifications: u32) {
         let raw_deadline = deadline.unwrap_or(0);
         unsafe {
-            userlib_sys_set_timer_stub(
+            sys_set_timer_stub(
                 deadline.is_some() as u32,
                 raw_deadline as u32,
                 (raw_deadline >> 32) as u32,
@@ -313,7 +304,12 @@ impl Arch for ArmM {
 
     #[inline(always)]
     fn get_timer() -> TimerSettings {
-        let out = unsafe { userlib_sys_get_timer_stub() };
+        let mut out = MaybeUninit::<AbiTimerSettings>::uninit();
+        unsafe {
+            sys_get_timer_stub(out.as_mut_ptr());
+        }
+        // Safety: stub fully initializes output struct.
+        let out = unsafe { out.assume_init() };
 
         TimerSettings {
             now: u64::from(out.now[0]) | u64::from(out.now[1]) << 32,
@@ -331,12 +327,12 @@ impl Arch for ArmM {
 
     #[inline(always)]
     fn enable_irq(bits: u32) {
-        unsafe { userlib_sys_irq_control_stub(bits, 1) }
+        unsafe { sys_irq_control_stub(bits, 1) }
     }
 
     #[inline(always)]
     fn enable_irq_and_clear_pending(bits: u32) {
-        unsafe { userlib_sys_irq_control_stub(bits, 0b11) }
+        unsafe { sys_irq_control_stub(bits, 0b11) }
     }
 
     #[inline(always)]
@@ -347,7 +343,7 @@ impl Arch for ArmM {
         dest: &mut [u8],
     ) -> Option<usize> {
         let info64 = unsafe {
-            userlib_sys_borrow_read_stub(
+            sys_borrow_read_stub(
                 lender.0 as u32,
                 index as u32,
                 offset as u32,
@@ -370,7 +366,7 @@ impl Arch for ArmM {
         src: &[u8],
     ) -> Option<usize> {
         let info64 = unsafe {
-            userlib_sys_borrow_write_stub(
+            sys_borrow_write_stub(
                 lender.0 as u32,
                 index as u32,
                 offset as u32,
@@ -387,14 +383,15 @@ impl Arch for ArmM {
 
     #[inline(always)]
     fn borrow_info(lender: TaskId, index: usize) -> Option<BorrowInfo> {
-        let mut info = MaybeUninit::uninit();
+        let mut info = MaybeUninit::<AbiBorrowInfo>::uninit();
         unsafe {
-            userlib_sys_borrow_info_stub(
+            sys_borrow_info_stub(
                 lender.0 as u32,
                 index as u32,
                 info.as_mut_ptr(),
-            )
+            );
         }
+        // Safety: stub completely initializes record.
         let info = unsafe { info.assume_init() };
 
         if info.rc == 0 {
@@ -409,7 +406,7 @@ impl Arch for ArmM {
 
     #[inline(always)]
     fn post(task: TaskId, notifications: u32) -> Result<(), TaskDeath> {
-        let rc = unsafe { userlib_sys_post_stub(task.0 as u32, notifications) };
+        let rc = unsafe { sys_post_stub(task.0 as u32, notifications) };
         let retval = ResponseCode(rc);
         if let Ok(e) = TaskDeath::try_from(retval) {
             Err(e)
@@ -419,130 +416,6 @@ impl Arch for ArmM {
     }
 }
 
-cfg_if::cfg_if! {
-    if #[cfg(any(armv7m, armv8m_main))] {
-        global_asm!("
-        .section .text.userlib_sys_send_stub
-        .globl userlib_sys_send_stub
-        .type userlib_sys_send_stub,function
-        userlib_sys_send_stub:
-            .cfi_startproc
-
-            @ We get the first four arguments in r0-r3, and the next three from the stack.
-            @ We need one additional working register for the syscall number, for a total
-            @ of eight.
-
-            @ Stash the register values we're about to destroy.
-            push {{r4-r11, lr}}
-            .cfi_adjust_cfa_offset 36
-            .cfi_offset r4, -36
-            .cfi_offset r5, -32
-            .cfi_offset r6, -28
-            .cfi_offset r7, -24
-            .cfi_offset r8, -20
-            .cfi_offset r9, -16
-            .cfi_offset r10, -12
-            .cfi_offset r11, -8
-            .cfi_offset lr, -4
-
-            @ Materialize the sysnum constant.
-            mov r11, #{sysnum}
-
-            @ Load the three operands from the stack. We've pushed nine words onto
-            @ the stack, so we need to address _past_ that.
-            add r4, sp, #(9 * 4)
-            ldm r4, {{r8-r10}}
-
-            @ Copy up register operands.
-            mov r4, r0
-            mov r5, r1
-            mov r6, r2
-            mov r7, r3
-
-            svc #0
-
-            @ Put the results into the function return position.
-            mov r0, r4
-            mov r1, r5
-            @ Restore the registers.
-            pop {{r4-r11, pc}}
-            .cfi_endproc
-        ",
-            sysnum = const Sysnum::Send as u32,
-        );
-    } else {
-        // Fall back to the generally applicable, ARMv6-M-compatible subset.
-        global_asm!("
-        .section .text.userlib_sys_send_stub
-        .globl userlib_sys_send_stub
-        .type userlib_sys_send_stub,function
-        userlib_sys_send_stub:
-            .cfi_startproc
-
-            @ We get the first four arguments in r0-r3, and the next three on the stack.
-            @ We need one additional working register for the syscall number, for a total
-            @ of eight.
-
-            @ Stash the register values we're about to destroy.
-            push {{r4-r7, lr}}
-            .cfi_adjust_cfa_offset 20
-            .cfi_offset r4, -20
-            .cfi_offset r5, -16
-            .cfi_offset r6, -12
-            .cfi_offset r7, -8
-            .cfi_offset lr, -4
-
-            mov r4, r8
-            mov r5, r9
-            mov r6, r10
-            mov r7, r11
-            push {{r4-r7}}
-            .cfi_adjust_cfa_offset 16
-            .cfi_offset r8, -36
-            .cfi_offset r9, -32
-            .cfi_offset r10, -28
-            .cfi_offset r11, -24
-
-            @ Materialize the sysnum constant. For Thumb Reasons this has to go through
-            @ r4 on the way, so we do this while we still have a bunch of temp registers
-            @ free.
-            movs r4, #{sysnum}
-            mov r11, r4
-
-            @ Load the three operands from the stack. We've pushed nine words onto
-            @ the stack, so we need to address _past_ that.
-            add r4, sp, #(9 * 4)
-            ldm r4, {{r4-r6}}
-            mov r8, r4
-            mov r9, r5
-            mov r10, r6
-
-            @ Copy up register operands.
-            mov r4, r0
-            mov r5, r1
-            mov r6, r2
-            mov r7, r3
-
-            svc #0
-
-            @ Put the results into the function return position.
-            mov r0, r4
-            mov r1, r5
-            @ Restore the registers.
-            pop {{r4-r7}}
-            .cfi_adjust_cfa_offset -16
-            mov r8, r4
-            mov r9, r5
-            mov r10, r6
-            mov r11, r7
-            pop {{r4-r7, pc}}
-
-            .cfi_endproc
-        ",
-            sysnum = const Sysnum::Send as u32,
-        );
-    }
-}
 /// The actual return register layout after a call to `recv`.
 ///
 /// This lets us blit the return registers directly into this struct from the
@@ -556,619 +429,17 @@ struct AbiRecvMessage {
     lease_count: usize,
 }
 
-cfg_if::cfg_if! {
-    if #[cfg(any(armv7m, armv8m_main))] {
-        global_asm!("
-        .section .text.userlib_sys_recv_stub
-        .globl userlib_sys_recv_stub
-        .type userlib_sys_recv_stub,function
-        userlib_sys_recv_stub:
-            .cfi_startproc
-
-            @ Stash the register values we're about to destroy.
-            push {{r4-r11, lr}}
-            .cfi_adjust_cfa_offset 36
-            .cfi_offset r4, -36
-            .cfi_offset r5, -32
-            .cfi_offset r6, -28
-            .cfi_offset r7, -24
-            .cfi_offset r8, -20
-            .cfi_offset r9, -16
-            .cfi_offset r10, -12
-            .cfi_offset r11, -8
-            .cfi_offset lr, -4
-
-            @ Materialize the sysnum constant.
-            mov r11, #{sysnum}
-
-            @ Move arguments 0-3 into the correct registers.
-            mov r4, r0
-            mov r5, r1
-            mov r6, r2
-            mov r7, r3
-
-            @ Collect the final argument from the stack. This isn't an argument to the
-            @ kernel, it's our out-buffer-pointer. We could technically do this _after_
-            @ the syscall.
-            ldr r3, [sp, #(9 * 4)]
-
-            svc #0
-
-            @ Status flag into return position.
-            mov r0, r4
-            @ Write the rest through our out-buffer pointer.
-            stm r3!, {{r5-r9}}
-
-            @ Restore the registers.
-            pop {{r4-r11, pc}}
-            .cfi_endproc
-        ",
-            sysnum = const Sysnum::Recv as u32,
-        );
-    } else {
-        global_asm!("
-        .section .text.userlib_sys_recv_stub
-        .globl userlib_sys_recv_stub
-        .type userlib_sys_recv_stub,function
-        userlib_sys_recv_stub:
-            .cfi_startproc
-
-            @ Stash the register values we're about to destroy.
-            push {{r4-r7, lr}}
-            .cfi_adjust_cfa_offset 20
-            .cfi_offset r4, -20
-            .cfi_offset r5, -16
-            .cfi_offset r6, -12
-            .cfi_offset r7, -8
-            .cfi_offset lr, -4
-
-            mov r4, r8
-            mov r5, r9
-            mov r6, r10
-            mov r7, r11
-            push {{r4-r7}}
-            .cfi_adjust_cfa_offset 16
-            .cfi_offset r8, -36
-            .cfi_offset r9, -32
-            .cfi_offset r10, -28
-            .cfi_offset r11, -24
-
-            @ Materialize the sysnum constant.
-            eors r4, r4
-            adds r4, #{sysnum}
-            mov r11, r4
-
-            @ Move arguments 0-3 into the correct registers.
-            mov r4, r0
-            mov r5, r1
-            mov r6, r2
-            mov r7, r3
-
-            @ Collect the final argument from the stack. This isn't an argument to the
-            @ kernel, it's our out-buffer-pointer. We could technically do this _after_
-            @ the syscall.
-            ldr r3, [sp, #(9 * 4)]
-
-            svc #0
-
-            @ Status flag into return position.
-            mov r0, r4
-            @ Write the rest through our out-buffer pointer.
-            stm r3!, {{r5-r7}}
-            mov r5, r8
-            mov r6, r9
-            stm r3!, {{r5-r6}}
-
-            @ Restore the registers.
-            pop {{r4-r7}}
-            .cfi_adjust_cfa_offset -16
-            mov r8, r4
-            mov r9, r5
-            mov r10, r6
-            mov r11, r7
-            pop {{r4-r7, pc}}
-
-            .cfi_endproc
-        ",
-            sysnum = const Sysnum::Recv as u32,
-        );
-    }
-}
-
-cfg_if::cfg_if! {
-    if #[cfg(any(armv7m, armv8m_main))] {
-        global_asm!("
-        .section .text.userlib_sys_reply_stub
-        .globl userlib_sys_reply_stub
-        .type userlib_sys_reply_stub,function
-        userlib_sys_reply_stub:
-            .cfi_startproc
-
-            @ Stash the register values we're about to destroy.
-            push {{r4-r7, r11, lr}}
-            .cfi_adjust_cfa_offset 24
-            .cfi_offset r4, -24
-            .cfi_offset r5, -20
-            .cfi_offset r6, -16
-            .cfi_offset r7, -12
-            .cfi_offset r11, -8
-            .cfi_offset lr, -4
-
-
-            @ Materialize the sysnum constant.
-            mov r11, #{sysnum}
-
-            @ Move arguments 0-3 into the correct registers.
-            mov r4, r0
-            mov r5, r1
-            mov r6, r2
-            mov r7, r3
-
-            svc #0
-
-            @ Restore the registers.
-            pop {{r4-r7, r11, pc}}
-
-            .cfi_endproc
-        ",
-            sysnum = const Sysnum::Reply as u32,
-        );
-    } else {
-        global_asm!("
-        .section .text.userlib_sys_reply_stub
-        .globl userlib_sys_reply_stub
-        .type userlib_sys_reply_stub,function
-        userlib_sys_reply_stub:
-            .cfi_startproc
-
-            @ Stash the register values we're about to destroy.
-            push {{r4-r7, lr}}
-            .cfi_adjust_cfa_offset 20
-            .cfi_offset r4, -20
-            .cfi_offset r5, -16
-            .cfi_offset r6, -12
-            .cfi_offset r7, -8
-            .cfi_offset lr, -4
-
-            mov r4, r11
-            push {{r4}}
-            .cfi_adjust_cfa_offset 4
-            .cfi_offset r11, -24
-
-            @ Materialize the sysnum constant.
-            eors r4, r4
-            adds r4, #{sysnum}
-            mov r11, r4
-
-            @ Move arguments 0-3 into the correct registers.
-            mov r4, r0
-            mov r5, r1
-            mov r6, r2
-            mov r7, r3
-
-            svc #0
-
-            @ Restore the registers.
-            pop {{r4}}
-            .cfi_adjust_cfa_offset -4
-            mov r11, r4
-            pop {{r4-r7, pc}}
-
-            .cfi_endproc
-        ",
-            sysnum = const Sysnum::Reply as u32,
-        );
-    }
-}
-
-cfg_if::cfg_if! {
-    if #[cfg(any(armv7m, armv8m_main))] {
-        global_asm!("
-        .section .text.userlib_sys_reply_fault_stub
-        .globl userlib_sys_reply_fault_stub
-        .type userlib_sys_reply_fault_stub,function
-        userlib_sys_reply_fault_stub:
-            .cfi_startproc
-
-            @ Stash the register values we're about to destroy.
-            push {{r4-r5, r11}}
-            .cfi_adjust_cfa_offset 12
-            .cfi_offset r4, -12
-            .cfi_offset r5, -8
-            .cfi_offset r11, -4
-
-            @ Materialize the sysnum constant.
-            mov r11, #{sysnum}
-
-            @ Move arguments 0-1 into the correct registers.
-            mov r4, r0
-            mov r5, r1
-
-            svc #0
-
-            @ Restore the registers.
-            pop {{r4-r5, r11}}
-            .cfi_adjust_cfa_offset -12
-            bx lr
-
-            .cfi_endproc
-        ",
-            sysnum = const Sysnum::ReplyFault as u32,
-        );
-    } else {
-        global_asm!("
-        .section .text.userlib_sys_reply_fault_stub
-        .globl userlib_sys_reply_fault_stub
-        .type userlib_sys_reply_fault_stub,function
-        userlib_sys_reply_fault_stub:
-            .cfi_startproc
-
-            @ Stash the register values we're about to destroy.
-            push {{r4-r5}}
-            .cfi_adjust_cfa_offset 8
-            .cfi_offset r4, -8
-            .cfi_offset r5, -4
-
-            mov r4, r11
-            push {{r4}}
-            .cfi_adjust_cfa_offset 4
-            .cfi_offset r11, -12
-
-            @ Materialize the sysnum constant.
-            eors r4, r4
-            adds r4, #{sysnum}
-            mov r11, r4
-
-            @ Move arguments 0-1 into the correct registers.
-            mov r4, r0
-            mov r5, r1
-
-            svc #0
-
-            @ Restore the registers.
-            pop {{r4}}
-            .cfi_adjust_cfa_offset -4
-            mov r11, r4
-            pop {{r4-r5}}
-            bx lr
-
-            .cfi_endproc
-        ",
-            sysnum = const Sysnum::ReplyFault as u32,
-        );
-    }
-}
-
-cfg_if::cfg_if! {
-    if #[cfg(any(armv7m, armv8m_main))] {
-        global_asm!("
-        .section .text.userlib_sys_panic_stub
-        .globl userlib_sys_panic_stub
-        .type userlib_sys_panic_stub,function
-        userlib_sys_panic_stub:
-            .cfi_startproc
-
-            @ Stash the register values we're about to destroy, to make reconstructing the
-            @ task's state at panic easier. (Since the task won't resume, these will never
-            @ get popped.)
-            push {{r4, r5, r11, lr}}
-            .cfi_adjust_cfa_offset 16
-            .cfi_offset r4, -16
-            .cfi_offset r5, -12
-            .cfi_offset r11, -8
-            .cfi_offset lr, -4
-
-            @ Move arguments into place.
-            mov r4, r0
-            mov r5, r1
-            mov r11, {sysnum}
-
-            svc #0
-            udf 0xad
-            .cfi_endproc
-        ",
-            sysnum = const Sysnum::Panic as u32,
-        );
-    } else if #[cfg(any(armv6m, armv8m_base))] {
-        global_asm!("
-        .section .text.userlib_sys_panic_stub
-        .globl userlib_sys_panic_stub
-        .type userlib_sys_panic_stub,function
-        userlib_sys_panic_stub:
-            .cfi_startproc
-
-            @ Stash the register values we're about to destroy, to make reconstructing the
-            @ task's state at panic easier. (Since the task won't resume, these will never
-            @ get popped.)
-            push {{r4, r5, lr}}
-            .cfi_adjust_cfa_offset 12
-            .cfi_offset r4, -12
-            .cfi_offset r5, -8
-            .cfi_offset lr, -4
-            mov r4, r11
-            .cfi_register r11, r4
-            push {{r4}}
-            .cfi_adjust_cfa_offset 4
-            .cfi_offset r11, -16
-
-            @ Materialize the sysnum constant.
-            eors r4, r4
-            adds r4, #{sysnum}
-            mov r11, r4
-            @ Move arguments into place.
-            mov r4, r0
-            mov r5, r1
-
-            svc #0
-            udf 0xad
-            .cfi_endproc
-        ",
-            sysnum = const Sysnum::Panic as u32,
-        );
-    } else {
-        compile_error!("unrecognized ARM target triple");
-    }
-}
-
-cfg_if::cfg_if! {
-    if #[cfg(any(armv7m, armv8m_main))] {
-        global_asm!("
-        .section .text.userlib_sys_set_timer_stub
-        .globl userlib_sys_set_timer_stub
-        .type userlib_sys_set_timer_stub,function
-        userlib_sys_set_timer_stub:
-            .cfi_startproc
-
-            @ Stash the register values we're about to destroy.
-            push {{r4-r7, r11}}
-            .cfi_adjust_cfa_offset 20
-            .cfi_offset r4, -20
-            .cfi_offset r5, -16
-            .cfi_offset r6, -12
-            .cfi_offset r7, -8
-            .cfi_offset r11, -4
-
-            @ Materialize the sysnum constant.
-            mov r11, #{sysnum}
-
-            @ Move arguments 0-3 into the correct registers.
-            mov r4, r0
-            mov r5, r1
-            mov r6, r2
-            mov r7, r3
-
-            svc #0
-
-            @ Restore the registers.
-            pop {{r4-r7, r11}}
-            .cfi_adjust_cfa_offset -20
-            bx lr
-
-            .cfi_endproc
-        ",
-            sysnum = const Sysnum::SetTimer as u32,
-        );
-    } else {
-        global_asm!("
-        .section .text.userlib_sys_set_timer_stub
-        .globl userlib_sys_set_timer_stub
-        .type userlib_sys_set_timer_stub,function
-        userlib_sys_set_timer_stub:
-            .cfi_startproc
-
-            @ Stash the register values we're about to destroy.
-            push {{r4-r7}}
-            .cfi_adjust_cfa_offset 16
-            .cfi_offset r4, -16
-            .cfi_offset r5, -12
-            .cfi_offset r6, -8
-            .cfi_offset r7, -4
-
-            mov r4, r11
-            push {{r4}}
-            .cfi_adjust_cfa_offset 4
-            .cfi_offset r11, -20
-
-            @ Materialize the sysnum constant.
-            eors r4, r4
-            adds r4, #{sysnum}
-            mov r11, r4
-
-            @ Move arguments 0-3 into the correct registers.
-            mov r4, r0
-            mov r5, r1
-            mov r6, r2
-            mov r7, r3
-
-            svc #0
-
-            @ Restore the registers.
-            pop {{r4}}
-            .cfi_adjust_cfa_offset -4
-            mov r11, r4
-            pop {{r4-r7}}
-            bx lr
-
-            .cfi_endproc
-        ",
-            sysnum = const Sysnum::SetTimer as u32,
-        );
-    }
-}
+/// A version of `TimerSettings` with its fields in exactly the order of the
+/// return registers after a `get-timer` call.
+///
+/// This ensures that we can blit the return registers into this directly from
+/// the asm stub, without having to think too much.
 #[repr(C)]
 struct AbiTimerSettings {
     now: [u32; 2],
     deadline_set: u32,
     deadline: [u32; 2],
     notification: u32,
-}
-
-cfg_if::cfg_if! {
-    if #[cfg(any(armv7m, armv8m_main))] {
-        global_asm!("
-        .section .text.userlib_sys_get_timer_stub
-        .globl userlib_sys_get_timer_stub
-        .type userlib_sys_get_timer_stub,function
-        userlib_sys_get_timer_stub:
-            .cfi_startproc
-
-            @ Stash the register values that will be destroyed by the returned data.
-            push {{r4-r9, r11}}
-            .cfi_adjust_cfa_offset 28
-            .cfi_offset r4, -28
-            .cfi_offset r5, -24
-            .cfi_offset r6, -20
-            .cfi_offset r7, -16
-            .cfi_offset r8, -12
-            .cfi_offset r9, -8
-            .cfi_offset r11, -4
-
-            @ Materialize the sysnum constant.
-            mov r11, #{sysnum}
-
-            svc #0
-
-            @ Copy outputs into the return struct.
-            stm r0!, {{r4-r9}}
-
-            @ Restore the registers.
-            pop {{r4-r9, r11}}
-            .cfi_adjust_cfa_offset -28
-            bx lr
-
-            .cfi_endproc
-        ",
-            sysnum = const Sysnum::GetTimer as u32,
-        );
-    } else {
-        global_asm!("
-        .section .text.userlib_sys_get_timer_stub
-        .globl userlib_sys_get_timer_stub
-        .type userlib_sys_get_timer_stub,function
-        userlib_sys_get_timer_stub:
-            .cfi_startproc
-
-            @ Stash the register values that will be destroyed by the returned data.
-            push {{r4-r7}}
-            .cfi_adjust_cfa_offset 16
-            .cfi_offset r4, -16
-            .cfi_offset r5, -12
-            .cfi_offset r6, -8
-            .cfi_offset r7, -4
-
-            mov r4, r8
-            mov r5, r9
-            mov r6, r11
-            push {{r4-r6}}
-            .cfi_adjust_cfa_offset 12
-            .cfi_offset r8, -28
-            .cfi_offset r9, -24
-            .cfi_offset r11, -20
-
-            @ Materialize the sysnum constant.
-            eors r4, r4
-            adds r4, #{sysnum}
-            mov r11, r4
-
-            svc #0
-
-            @ Copy outputs into the return struct.
-            stm r0!, {{r4-r7}}
-            mov r4, r8
-            mov r5, r9
-            stm r0!, {{r4-r5}}
-
-            @ Restore the registers.
-            pop {{r4-r6}}
-            .cfi_adjust_cfa_offset -12
-            mov r8, r4
-            mov r9, r5
-            mov r11, r6
-            pop {{r4-r7}}
-            bx lr
-
-            .cfi_endproc
-        ",
-            sysnum = const Sysnum::GetTimer as u32,
-        );
-    }
-}
-cfg_if::cfg_if! {
-    if #[cfg(any(armv7m, armv8m_main))] {
-        global_asm!("
-        .section .text.userlib_sys_irq_control_stub
-        .globl userlib_sys_irq_control_stub
-        .type userlib_sys_irq_control_stub,function
-        userlib_sys_irq_control_stub:
-            .cfi_startproc
-
-            @ Stash the register values that we'll use to carry arguments.
-            push {{r4-r5, r11}}
-            .cfi_adjust_cfa_offset 12
-            .cfi_offset r4, -12
-            .cfi_offset r5, -8
-            .cfi_offset r11, -4
-
-            @ Materialize the sysnum constant.
-            mov r11, #{sysnum}
-
-            @ Move arguments into place.
-            mov r4, r0
-            mov r5, r1
-
-            svc #0
-
-            @ Restore the registers.
-            pop {{r4-r5, r11}}
-            .cfi_adjust_cfa_offset -12
-            bx lr
-
-            .cfi_endproc
-        ",
-            sysnum = const Sysnum::IrqControl as u32,
-        );
-    } else {
-        global_asm!("
-        .section .text.userlib_sys_irq_control_stub
-        .globl userlib_sys_irq_control_stub
-        .type userlib_sys_irq_control_stub,function
-        userlib_sys_irq_control_stub:
-            .cfi_startproc
-
-            @ Stash the register values that we'll use to carry arguments.
-            push {{r4-r5}}
-            .cfi_adjust_cfa_offset 8
-            .cfi_offset r4, -8
-            .cfi_offset r5, -4
-
-            mov r4, r11
-            push {{r4}}
-            .cfi_adjust_cfa_offset 4
-            .cfi_offset r11, -12
-
-            @ Materialize the sysnum constant.
-            eors r4, r4
-            adds r4, #{sysnum}
-            mov r11, r4
-
-            @ Move arguments into place.
-            mov r4, r0
-            mov r5, r1
-
-            svc #0
-
-            @ Restore the registers.
-            pop {{r4}}
-            .cfi_adjust_cfa_offset -4
-            mov r11, r4
-            pop {{r4-r5}}
-            bx lr
-
-            .cfi_endproc
-        ",
-            sysnum = const Sysnum::IrqControl as u32,
-        );
-    }
 }
 
 #[repr(C)]
@@ -1178,598 +449,945 @@ struct AbiBorrowInfo {
     len: u32,
 }
 
-cfg_if::cfg_if! {
-    if #[cfg(any(armv7m, armv8m_main))] {
-        global_asm!("
-        .section .text.userlib_sys_borrow_read_stub
-        .globl userlib_sys_borrow_read_stub
-        .type userlib_sys_borrow_read_stub,function
-        userlib_sys_borrow_read_stub:
-            .cfi_startproc
+/// Low-level send syscall stub.
+///
+/// # Safety
+///
+/// All pointer/length pairs must meet the validity rules for slice references,
+/// and the outgoing, incoming, and lease regions may not overlap.
+#[unsafe(naked)]
+unsafe extern "C" fn sys_send_stub(
+    _target_and_operation: u32,
+    _outgoing_base: *const u8,
+    _outgoing_len: usize,
+    _incoming_base: *mut u8,
+    _incoming_len: usize,
+    _lease_base: *const AbiLease,
+    _lease_count: usize,
+) -> u64 {
+    cfg_if::cfg_if! {
+        if #[cfg(any(armv7m, armv8m_main))] {
+            naked_asm!("
+                @ We get the first four arguments in r0-r3, and the next three from the stack.
+                @ We need one additional working register for the syscall number, for a total
+                @ of eight.
 
-            @ Stash the register values that we'll use to carry arguments.
-            push {{r4-r8, r11}}
-            .cfi_adjust_cfa_offset 24
-            .cfi_offset r4, -24
-            .cfi_offset r5, -20
-            .cfi_offset r6, -16
-            .cfi_offset r7, -12
-            .cfi_offset r8, -8
-            .cfi_offset r11, -4
+                @ Stash the register values we're about to destroy.
+                push {{r4-r11}}
 
-            @ Materialize the sysnum constant.
-            mov r11, #{sysnum}
+                @ Materialize the sysnum constant.
+                mov r11, #{sysnum}
 
-            @ Move arguments into place.
-            mov r4, r0
-            mov r5, r1
-            mov r6, r2
-            mov r7, r3
-            ldr r8, [sp, #(6 * 4)]
+                @ Load the three operands from the stack. We've pushed eight words onto
+                @ the stack, so we need to address _past_ that.
+                add r4, sp, #(8 * 4)
+                ldm r4, {{r8-r10}}
 
-            svc #0
+                @ Copy up register operands.
+                mov r4, r0
+                mov r5, r1
+                mov r6, r2
+                mov r7, r3
 
-            @ Copy outputs into place.
-            mov r0, r4
-            mov r1, r5
+                svc #0
 
-            @ Restore the registers.
-            pop {{r4-r8, r11}}
-            .cfi_adjust_cfa_offset -24
-            bx lr
+                @ Put the results into the function return position.
+                mov r0, r4
+                mov r1, r5
 
-            .cfi_endproc
-        ",
-            sysnum = const Sysnum::BorrowRead as u32,
-        );
-    } else {
-        global_asm!("
-        .section .text.userlib_sys_borrow_read_stub
-        .globl userlib_sys_borrow_read_stub
-        .type userlib_sys_borrow_read_stub,function
-        userlib_sys_borrow_read_stub:
-            .cfi_startproc
+                @ Restore the registers.
+                pop {{r4-r11}}
+                bx lr
+                ",
+                sysnum = const Sysnum::Send as u32,
+            )
+        } else if #[cfg(any(armv6m, armv8m_base))] {
+            naked_asm!("
+                @ Stash the register values we're about to destroy.
+                push {{r4-r7, lr}}
+                mov r4, r8
+                mov r5, r9
+                mov r6, r10
+                mov r7, r11
+                push {{r4-r7}}
 
-            @ Stash the register values that we'll use to carry arguments.
-            push {{r4-r7}}
-            .cfi_adjust_cfa_offset 16
-            .cfi_offset r4, -16
-            .cfi_offset r5, -12
-            .cfi_offset r6, -8
-            .cfi_offset r7, -4
+                @ Materialize the sysnum constant.
+                movs r4, #{sysnum}
+                mov r11, r4
 
-            mov r4, r8
-            mov r5, r11
-            push {{r4-r5}}
-            .cfi_adjust_cfa_offset 8
-            .cfi_offset r8, -24
-            .cfi_offset r11, -20
+                @ Load the three operands from the stack. We've pushed nine words onto
+                @ the stack, so we need to address _past_ that.
+                add r4, sp, #(9 * 4)
+                ldm r4, {{r4-r6}}
+                mov r8, r4
+                mov r9, r5
+                mov r10, r6
 
-            @ Materialize the sysnum constant.
-            eors r4, r4
-            adds r4, #{sysnum}
-            mov r11, r4
+                @ Copy up register operands.
+                mov r4, r0
+                mov r5, r1
+                mov r6, r2
+                mov r7, r3
 
-            @ Move arguments into place.
-            ldr r4, [sp, #(6 * 4)]
-            mov r8, r4
+                svc #0
 
-            mov r4, r0
-            mov r5, r1
-            mov r6, r2
-            mov r7, r3
+                @ Put the results into the function return position.
+                mov r0, r4
+                mov r1, r5
 
-            svc #0
-
-            @ Copy outputs into place.
-            mov r0, r4
-            mov r1, r5
-
-            @ Restore the registers.
-            pop {{r4-r5}}
-            .cfi_adjust_cfa_offset -8
-            mov r8, r4
-            mov r11, r5
-            pop {{r4-r7}}
-            bx lr
-
-            .cfi_endproc
-        ",
-            sysnum = const Sysnum::BorrowRead as u32,
-        );
+                @ Restore the registers.
+                pop {{r4-r7}}
+                mov r8, r4
+                mov r9, r5
+                mov r10, r6
+                mov r11, r7
+                pop {{r4-r7, pc}}
+                ",
+                sysnum = const Sysnum::Send as u32,
+            )
+        } else {
+            compile_error!("missing sys_send_stub for ARM profile")
+        }
     }
 }
 
-cfg_if::cfg_if! {
-    if #[cfg(any(armv7m, armv8m_main))] {
-        global_asm!("
-        .section .text.userlib_sys_borrow_write_stub
-        .globl userlib_sys_borrow_write_stub
-        .type userlib_sys_borrow_write_stub,function
-        userlib_sys_borrow_write_stub:
-            .cfi_startproc
+/// Low-level recv syscall stub.
+///
+/// # Safety
+///
+/// The incoming base/len pair must meet the validity rules for a slice
+/// reference, `out` must be a valid writable pointer, and `incoming` and `out`
+/// may not overlap.
+#[unsafe(naked)]
+unsafe extern "C" fn sys_recv_stub(
+    _incoming_base: *mut u8,
+    _incoming_len: usize,
+    _notification_mask: u32,
+    _sender_bits: u32,
+    _out: *mut AbiRecvMessage,
+) -> u32 {
+    cfg_if::cfg_if! {
+        if #[cfg(any(armv7m, armv8m_main))] {
+            naked_asm!("
+                @ Stash the register values we're about to destroy.
+                push {{r4-r11}}
 
-            @ Stash the register values that we'll use to carry arguments.
-            push {{r4-r8, r11}}
-            .cfi_adjust_cfa_offset 24
-            .cfi_offset r4, -24
-            .cfi_offset r5, -20
-            .cfi_offset r6, -16
-            .cfi_offset r7, -12
-            .cfi_offset r8, -8
-            .cfi_offset r11, -4
+                @ Materialize the sysnum constant.
+                mov r11, #{sysnum}
 
-            @ Materialize the sysnum constant.
-            mov r11, #{sysnum}
+                @ Move arguments 0-3 into the correct registers.
+                mov r4, r0
+                mov r5, r1
+                mov r6, r2
+                mov r7, r3
 
-            @ Move arguments into place.
-            mov r4, r0
-            mov r5, r1
-            mov r6, r2
-            mov r7, r3
-            ldr r8, [sp, #(6 * 4)]
+                @ Collect the final argument from the stack (our out-buffer pointer)
+                @ into a register preserved across the syscall.
+                ldr r3, [sp, #(8 * 4)]
 
-            svc #0
+                svc #0
 
-            @ Copy outputs into place.
-            mov r0, r4
-            mov r1, r5
+                @ Status flag into return position.
+                mov r0, r4
+                @ Write the rest through our out-buffer pointer.
+                stm r3, {{r5-r9}}
 
-            @ Restore the registers.
-            pop {{r4-r8, r11}}
-            .cfi_adjust_cfa_offset -24
-            bx lr
+                @ Restore the registers.
+                pop {{r4-r11}}
+                bx lr
+                ",
+                sysnum = const Sysnum::Recv as u32,
+            )
+        } else if #[cfg(any(armv6m, armv8m_base))] {
+            naked_asm!("
+                @ Stash the register values we're about to destroy.
+                push {{r4-r7, lr}}
+                mov r4, r8
+                mov r5, r9
+                mov r6, r10
+                mov r7, r11
+                push {{r4-r7}}
 
-            .cfi_endproc
-        ",
-            sysnum = const Sysnum::BorrowWrite as u32,
-        );
-    } else {
-        global_asm!("
-        .section .text.userlib_sys_borrow_write_stub
-        .globl userlib_sys_borrow_write_stub
-        .type userlib_sys_borrow_write_stub,function
-        userlib_sys_borrow_write_stub:
-            .cfi_startproc
+                @ Materialize the sysnum constant.
+                movs r4, #{sysnum}
+                mov r11, r4
 
-            @ Stash the register values that we'll use to carry arguments.
-            push {{r4-r7}}
-            .cfi_adjust_cfa_offset 16
-            .cfi_offset r4, -16
-            .cfi_offset r5, -12
-            .cfi_offset r6, -8
-            .cfi_offset r7, -4
+                @ Move arguments 0-3 into the correct registers.
+                mov r4, r0
+                mov r5, r1
+                mov r6, r2
+                mov r7, r3
 
-            mov r4, r8
-            mov r5, r11
-            push {{r4-r5}}
-            .cfi_adjust_cfa_offset 8
-            .cfi_offset r8, -24
-            .cfi_offset r11, -20
+                @ Collect the final argument from the stack (our out-buffer pointer)
+                @ into a register preserved across the syscall.
+                ldr r3, [sp, #(9 * 4)]
 
-            @ Materialize the sysnum constant.
-            eors r4, r4
-            adds r4, #{sysnum}
-            mov r11, r4
+                svc #0
 
-            @ Move arguments into place.
-            ldr r4, [sp, #(6 * 4)]
-            mov r8, r4
+                @ Status flag into return position.
+                mov r0, r4
+                @ Write the rest through our out-buffer pointer.
+                stm r3!, {{r5-r7}}
+                mov r5, r8
+                mov r6, r9
+                stm r3!, {{r5-r6}}
 
-            mov r4, r0
-            mov r5, r1
-            mov r6, r2
-            mov r7, r3
-
-            svc #0
-
-            @ Copy outputs into place.
-            mov r0, r4
-            mov r1, r5
-
-            @ Restore the registers.
-            pop {{r4-r5}}
-            .cfi_adjust_cfa_offset -8
-            mov r8, r4
-            mov r11, r5
-            pop {{r4-r7}}
-            bx lr
-
-            .cfi_endproc
-        ",
-            sysnum = const Sysnum::BorrowWrite as u32,
-        );
+                @ Restore the registers.
+                pop {{r4-r7}}
+                mov r8, r4
+                mov r9, r5
+                mov r10, r6
+                mov r11, r7
+                pop {{r4-r7, pc}}
+                ",
+                sysnum = const Sysnum::Recv as u32,
+            )
+        } else {
+            compile_error!("missing sys_recv_stub for ARM profile")
+        }
     }
 }
 
-cfg_if::cfg_if! {
-    if #[cfg(any(armv7m, armv8m_main))] {
-        global_asm!("
-        .section .text.userlib_sys_borrow_info_stub
-        .globl userlib_sys_borrow_info_stub
-        .type userlib_sys_borrow_info_stub,function
-        userlib_sys_borrow_info_stub:
-            .cfi_startproc
+/// Low-level reply syscall stub.
+///
+/// # Safety
+///
+/// The `outgoing` base/len pair must meet the validity rules for a slice
+/// reference.
+#[unsafe(naked)]
+unsafe extern "C" fn sys_reply_stub(
+    _sender: u32,
+    _code: u32,
+    _outgoing_base: *const u8,
+    _outgoing_len: usize,
+) {
+    cfg_if::cfg_if! {
+        if #[cfg(any(armv7m, armv8m_main))] {
+            naked_asm!("
+                @ Stash the register values we're about to destroy.
+                push {{r4-r7, r11}}
 
-            @ Stash the register values that we'll use to carry arguments and receive
-            @ results.
-            push {{r4-r6, r11}}
-            .cfi_adjust_cfa_offset 16
-            .cfi_offset r4, -16
-            .cfi_offset r5, -12
-            .cfi_offset r6, -8
-            .cfi_offset r11, -4
+                @ Materialize the sysnum constant.
+                mov r11, #{sysnum}
 
-            @ Materialize the sysnum constant.
-            mov r11, #{sysnum}
+                @ Move arguments 0-3 into the correct registers.
+                mov r4, r0
+                mov r5, r1
+                mov r6, r2
+                mov r7, r3
 
-            @ Move arguments into place.
-            mov r4, r0
-            mov r5, r1
+                svc #0
 
-            svc #0
+                @ Restore the registers.
+                pop {{r4-r7, r11}}
+                bx lr
+                ",
+                sysnum = const Sysnum::Reply as u32,
+            )
+        } else if #[cfg(any(armv6m, armv8m_base))] {
+            naked_asm!("
+                @ Stash the register values we're about to destroy.
+                push {{r4-r7, lr}}
+                mov r4, r11
+                push {{r4}}
 
-            @ Copy outputs into place.
-            stm r2!, {{r4, r5, r6}}
+                @ Materialize the sysnum constant.
+                movs r4, #{sysnum}
+                mov r11, r4
 
-            @ Restore the registers.
-            pop {{r4-r6, r11}}
-            .cfi_adjust_cfa_offset -16
-            bx lr
+                @ Move arguments 0-3 into the correct registers.
+                mov r4, r0
+                mov r5, r1
+                mov r6, r2
+                mov r7, r3
 
-            .cfi_endproc
-        ",
-            sysnum = const Sysnum::BorrowInfo as u32,
-        );
-    } else {
-        global_asm!("
-        .section .text.userlib_sys_borrow_info_stub
-        .globl userlib_sys_borrow_info_stub
-        .type userlib_sys_borrow_info_stub,function
-        userlib_sys_borrow_info_stub:
-            .cfi_startproc
+                svc #0
 
-            @ Stash the register values that we'll use to carry arguments and receive
-            @ results.
-            push {{r4-r6}}
-            .cfi_adjust_cfa_offset 12
-            .cfi_offset r4, -12
-            .cfi_offset r5, -8
-            .cfi_offset r6, -4
-
-            mov r4, r11
-            push {{r4}}
-            .cfi_adjust_cfa_offset 4
-            .cfi_offset r11, -16
-
-            @ Materialize the sysnum constant.
-            eors r4, r4
-            adds r4, #{sysnum}
-            mov r11, r4
-
-            @ Move arguments into place.
-            mov r4, r0
-            mov r5, r1
-
-            svc #0
-
-            @ Copy outputs into place.
-            stm r2!, {{r4, r5, r6}}
-
-            @ Restore the registers.
-            pop {{r4}}
-            .cfi_adjust_cfa_offset -4
-            mov r11, r4
-            pop {{r4-r6}}
-            bx lr
-
-            .cfi_endproc
-        ",
-            sysnum = const Sysnum::BorrowInfo as u32,
-        );
+                @ Restore the registers.
+                pop {{r4}}
+                mov r11, r4
+                pop {{r4-r7, pc}}
+                ",
+                sysnum = const Sysnum::Reply as u32,
+            )
+        } else {
+            compile_error!("missing sys_reply_stub for ARM profile")
+        }
     }
 }
 
-cfg_if::cfg_if! {
-    if #[cfg(any(armv7m, armv8m_main))] {
-        global_asm!("
-        .section .text.userlib_sys_post_stub
-        .globl userlib_sys_post_stub
-        .type userlib_sys_post_stub,function
-        userlib_sys_post_stub:
-            .cfi_startproc
+/// Low-level reply-fault syscall stub.
+#[unsafe(naked)]
+unsafe extern "C" fn sys_reply_fault_stub(_sender: u32, _reason: u32) {
+    cfg_if::cfg_if! {
+        if #[cfg(any(armv7m, armv8m_main))] {
+            naked_asm!("
+                @ Stash the register values we're about to destroy.
+                push {{r4-r5, r11}}
 
-            @ Stash the register values that we'll use to carry arguments.
-            push {{r4-r5, r11}}
-            .cfi_adjust_cfa_offset 12
-            .cfi_offset r4, -12
-            .cfi_offset r5, -8
-            .cfi_offset r11, -4
+                @ Materialize the sysnum constant.
+                mov r11, #{sysnum}
 
-            @ Materialize the sysnum constant.
-            mov r11, #{sysnum}
+                @ Move arguments 0-1 into the correct registers.
+                mov r4, r0
+                mov r5, r1
 
-            @ Move arguments into place.
-            mov r4, r0
-            mov r5, r1
+                svc #0
 
-            svc #0
+                @ Restore the registers.
+                pop {{r4-r5, r11}}
+                bx lr
+                ",
+                sysnum = const Sysnum::ReplyFault as u32,
+            )
+        } else if #[cfg(any(armv6m, armv8m_base))] {
+            naked_asm!("
+                @ Stash the register values we're about to destroy.
+                push {{r4-r5}}
+                mov r4, r11
+                push {{r4}}
 
-            @ Copy outputs into place.
-            mov r0, r4
+                @ Materialize the sysnum constant.
+                movs r4, #{sysnum}
+                mov r11, r4
 
-            @ Restore the registers.
-            pop {{r4-r5, r11}}
-            .cfi_adjust_cfa_offset -12
-            bx lr
+                @ Move arguments 0-1 into the correct registers.
+                mov r4, r0
+                mov r5, r1
 
-            .cfi_endproc
-        ",
-            sysnum = const Sysnum::Post as u32,
-        );
-    } else {
-        global_asm!("
-        .section .text.userlib_sys_post_stub
-        .globl userlib_sys_post_stub
-        .type userlib_sys_post_stub,function
-        userlib_sys_post_stub:
-            .cfi_startproc
+                svc #0
 
-            @ Stash the register values that we'll use to carry arguments.
-            push {{r4-r5}}
-            .cfi_adjust_cfa_offset 8
-            .cfi_offset r4, -8
-            .cfi_offset r5, -4
-
-            mov r4, r11
-            push {{r4}}
-            .cfi_adjust_cfa_offset 4
-            .cfi_offset r11, -12
-
-            @ Materialize the sysnum constant.
-            eors r4, r4
-            adds r4, #{sysnum}
-            mov r11, r4
-
-            @ Move arguments into place.
-            mov r4, r0
-            mov r5, r1
-
-            svc #0
-
-            @ Copy outputs into place.
-            mov r0, r4
-
-            @ Restore the registers.
-            pop {{r4}}
-            .cfi_adjust_cfa_offset -4
-            mov r11, r4
-            pop {{r4-r5}}
-            bx lr
-
-            .cfi_endproc
-        ",
-            sysnum = const Sysnum::Post as u32,
-        );
+                @ Restore the registers.
+                pop {{r4}}
+                mov r11, r4
+                pop {{r4-r5}}
+                bx lr
+                ",
+                sysnum = const Sysnum::ReplyFault as u32,
+            )
+        } else {
+            compile_error!("missing sys_reply_fault_stub for ARM profile")
+        }
     }
 }
-extern "C" {
-    /// Low-level send syscall stub.
-    ///
-    /// # Safety
-    ///
-    /// To use this safely, all of the (base,len) pointers must meet the
-    /// validity rules for slice references. The easiest way to ensure this is
-    /// to derive them directly from slice references.
-    ///
-    /// This also implies that the outgoing, incoming, and lease regions may not
-    /// overlap.
-    ///
-    /// As an optimization, the memory pointed to by `incoming_base` need not be
-    /// initialized, and so it is safe to have derived the `incoming_base`
-    /// pointer from an array of `MaybeUninit<u8>`. Once this returns, you can
-    /// assume that the _prefix_ of the `incoming` slice up to the response
-    /// length has been initialized. The tail of that buffer may _not_ have been
-    /// initialized.
-    fn userlib_sys_send_stub(
-        target_and_operation: u32,
-        outgoing_base: *const u8,
-        outgoing_len: usize,
-        incoming_base: *mut u8,
-        incoming_len: usize,
-        lease_base: *const AbiLease,
-        lease_count: usize,
-    ) -> u64;
 
-    /// Low-level recv syscall stub.
-    ///
-    /// # Safety
-    ///
-    /// To use this safely, the incoming base/len pointers must meet the
-    /// validity rules for a slice reference. The easiest way to ensure this is
-    /// to derive them directly from a slice reference.
-    ///
-    /// This also implies that the `incoming` slice and `out` pointee may not
-    /// overlap.
-    ///
-    /// As an optimization, the memory pointed to by `out` need not be
-    /// initialized, and so it is safe to have derived the `out` pointer from a
-    /// `MaybeUninit<AbiRecvMessage>`. Once this returns, you can assume the
-    /// memory has been initialized.
-    fn userlib_sys_recv_stub(
-        incoming_base: *mut u8,
-        incoming_len: usize,
-        notification_mask: u32,
-        sender_bits: u32,
-        out: *mut AbiRecvMessage,
-    ) -> u32;
+/// Low-level panic syscall stub.
+#[unsafe(naked)]
+unsafe extern "C" fn sys_panic_stub(_msg: *const u8, _len: usize) -> ! {
+    cfg_if::cfg_if! {
+        if #[cfg(any(armv7m, armv8m_main))] {
+            naked_asm!("
+                @ Stash the register values we're about to destroy, to make
+                @ reconstructing the task's state at panic easier. (Since the
+                @ task won't resume, these will never get popped.)
+                push {{r4, r5, r11, lr}}
 
-    /// Low-level reply syscall stub.
-    ///
-    /// # Safety
-    ///
-    /// To use this safely, the `outgoing` base/len pair must meet the validity
-    /// rules for a slice reference. The easiest way to ensure this is to derive
-    /// them directly from a slice reference.
-    fn userlib_sys_reply_stub(
-        sender: u32,
-        code: u32,
-        outgoing_base: *const u8,
-        outgoing_len: usize,
-    );
+                @ Move arguments into place.
+                mov r4, r0
+                mov r5, r1
+                mov r11, #{sysnum}
 
-    /// Low level reply-fault syscall stub.
-    ///
-    /// # Safety
-    ///
-    /// This operation has no safety implications. It's only considered `unsafe`
-    /// by Rust because it's `extern "C"`. Have fun.
-    fn userlib_sys_reply_fault_stub(
-        sender: u32,
-        reason: u32,
-    );
+                svc #0
+                udf #0xad
+                ",
+                sysnum = const Sysnum::Panic as u32,
+            )
+        } else if #[cfg(any(armv6m, armv8m_base))] {
+            naked_asm!("
+                @ Stash the register values we're about to destroy, to make
+                @ reconstructing the task's state at panic easier. (Since the
+                @ task won't resume, these will never get popped.)
+                push {{r4, r5, lr}}
+                mov r4, r11
+                push {{r4}}
 
-    /// Low-level panic syscall stub.
-    ///
-    /// # Safety
-    ///
-    /// The pointer/length passed to this function must be valid.
-    ///
-    /// Well, strictly speaking, they don't, at least not from Rust's
-    /// perspective. They will not be dereferenced in this lifetime. They're
-    /// just sent to the kernel. But, it's a good idea to use valid pointers in
-    /// case somebody wants to read your string after your death.
-    fn userlib_sys_panic_stub(_msg: *const u8, _len: usize) -> !;
+                @ Materialize the sysnum constant.
+                movs r4, #{sysnum}
+                mov r11, r4
 
-    /// Low-level set-timer syscall stub.
-    ///
-    /// # Safety
-    ///
-    /// This is only considered "unsafe" by Rust because it's `extern "C"`.
-    /// Calling this has no safety implications. Have fun.
-    fn userlib_sys_set_timer_stub(
-        enable: u32,
-        raw_deadline_lo: u32,
-        raw_deadline_hi: u32,
-        notifications: u32,
-    );
+                @ Move arguments into place.
+                mov r4, r0
+                mov r5, r1
 
-    /// Low-level get-timer syscall stub.
-    ///
-    /// # Safety
-    ///
-    /// This is only considered "unsafe" by Rust because it's `extern "C"`.
-    /// Calling this has no safety implications. Have fun.
-    fn userlib_sys_get_timer_stub() -> AbiTimerSettings;
-
-    fn userlib_sys_irq_control_stub(bits: u32, status: u32);
-
-    fn userlib_sys_borrow_info_stub(tid_bits: u32, index: u32, out: *mut AbiBorrowInfo);
-    fn userlib_sys_borrow_read_stub(tid_bits: u32, index: u32, offset: u32, dest: *mut u8, dest_len: usize) -> u64;
-    fn userlib_sys_borrow_write_stub(tid_bits: u32, index: u32, offset: u32, src: *const u8, src_len: usize) -> u64;
-
-    fn userlib_sys_post_stub(tid_bits: u32, notification: u32) -> u32;
+                svc #0
+                udf #0xad
+                ",
+                sysnum = const Sysnum::Panic as u32,
+            )
+        } else {
+            compile_error!("missing sys_panic_stub for ARM profile")
+        }
+    }
 }
 
+/// Low-level set-timer syscall stub.
+#[unsafe(naked)]
+unsafe extern "C" fn sys_set_timer_stub(
+    _enable: u32,
+    _raw_deadline_lo: u32,
+    _raw_deadline_hi: u32,
+    _notifications: u32,
+) {
+    cfg_if::cfg_if! {
+        if #[cfg(any(armv7m, armv8m_main))] {
+            naked_asm!("
+                @ Stash the register values we're about to destroy.
+                push {{r4-r7, r11}}
+
+                @ Materialize the sysnum constant.
+                mov r11, #{sysnum}
+
+                @ Move arguments 0-3 into the correct registers.
+                mov r4, r0
+                mov r5, r1
+                mov r6, r2
+                mov r7, r3
+
+                svc #0
+
+                @ Restore the registers.
+                pop {{r4-r7, r11}}
+                bx lr
+                ",
+                sysnum = const Sysnum::SetTimer as u32,
+            )
+        } else if #[cfg(any(armv6m, armv8m_base))] {
+            naked_asm!("
+                @ Stash the register values we're about to destroy.
+                push {{r4-r7}}
+                mov r4, r11
+                push {{r4}}
+
+                @ Materialize the sysnum constant.
+                movs r4, #{sysnum}
+                mov r11, r4
+
+                @ Move arguments 0-3 into the correct registers.
+                mov r4, r0
+                mov r5, r1
+                mov r6, r2
+                mov r7, r3
+
+                svc #0
+
+                @ Restore the registers.
+                pop {{r4}}
+                mov r11, r4
+                pop {{r4-r7}}
+                bx lr
+                ",
+                sysnum = const Sysnum::SetTimer as u32,
+            )
+        } else {
+            compile_error!("missing sys_set_timer_stub for ARM profile")
+        }
+    }
+}
+
+/// Low-level get-timer syscall stub.
+#[unsafe(naked)]
+unsafe extern "C" fn sys_get_timer_stub(_out: *mut AbiTimerSettings) {
+    cfg_if::cfg_if! {
+        if #[cfg(any(armv7m, armv8m_main))] {
+            naked_asm!("
+                @ Stash the register values that will be destroyed by the returned data.
+                push {{r4-r9, r11}}
+
+                @ Materialize the sysnum constant.
+                mov r11, #{sysnum}
+
+                svc #0
+
+                @ Copy outputs into the return struct.
+                stm r0, {{r4-r9}}
+
+                @ Restore the registers.
+                pop {{r4-r9, r11}}
+                bx lr
+                ",
+                sysnum = const Sysnum::GetTimer as u32,
+            )
+        } else if #[cfg(any(armv6m, armv8m_base))] {
+            naked_asm!("
+                @ Stash the register values that will be destroyed by the returned data.
+                push {{r4-r7}}
+                mov r4, r8
+                mov r5, r9
+                mov r6, r11
+                push {{r4-r6}}
+
+                @ Materialize the sysnum constant.
+                movs r4, #{sysnum}
+                mov r11, r4
+
+                svc #0
+
+                @ Copy outputs into the return struct.
+                stm r0!, {{r4-r7}}
+                mov r4, r8
+                mov r5, r9
+                stm r0!, {{r4-r5}}
+
+                @ Restore the registers.
+                pop {{r4-r6}}
+                mov r8, r4
+                mov r9, r5
+                mov r11, r6
+                pop {{r4-r7}}
+                bx lr
+                ",
+                sysnum = const Sysnum::GetTimer as u32,
+            )
+        } else {
+            compile_error!("missing sys_get_timer_stub for ARM profile")
+        }
+    }
+}
+
+/// Low-level irq-control syscall stub.
+#[unsafe(naked)]
+unsafe extern "C" fn sys_irq_control_stub(_bits: u32, _status: u32) {
+    cfg_if::cfg_if! {
+        if #[cfg(any(armv7m, armv8m_main))] {
+            naked_asm!("
+                @ Stash the register values that we'll use to carry arguments.
+                push {{r4-r5, r11}}
+
+                @ Materialize the sysnum constant.
+                mov r11, #{sysnum}
+
+                @ Move arguments into place.
+                mov r4, r0
+                mov r5, r1
+
+                svc #0
+
+                @ Restore the registers.
+                pop {{r4-r5, r11}}
+                bx lr
+                ",
+                sysnum = const Sysnum::IrqControl as u32,
+            )
+        } else if #[cfg(any(armv6m, armv8m_base))] {
+            naked_asm!("
+                @ Stash the register values that we'll use to carry arguments.
+                push {{r4-r5}}
+                mov r4, r11
+                push {{r4}}
+
+                @ Materialize the sysnum constant.
+                movs r4, #{sysnum}
+                mov r11, r4
+
+                @ Move arguments into place.
+                mov r4, r0
+                mov r5, r1
+
+                svc #0
+
+                @ Restore the registers.
+                pop {{r4}}
+                mov r11, r4
+                pop {{r4-r5}}
+                bx lr
+                ",
+                sysnum = const Sysnum::IrqControl as u32,
+            )
+        } else {
+            compile_error!("missing sys_irq_control_stub for ARM profile")
+        }
+    }
+}
+
+/// Low-level borrow-read syscall stub.
+#[unsafe(naked)]
+unsafe extern "C" fn sys_borrow_read_stub(
+    _tid_bits: u32,
+    _index: u32,
+    _offset: u32,
+    _dest: *mut u8,
+    _dest_len: usize,
+) -> u64 {
+    cfg_if::cfg_if! {
+        if #[cfg(any(armv7m, armv8m_main))] {
+            naked_asm!("
+                @ Stash the register values that we'll use to carry arguments.
+                push {{r4-r8, r11}}
+
+                @ Materialize the sysnum constant.
+                mov r11, #{sysnum}
+
+                @ Move arguments into place.
+                mov r4, r0
+                mov r5, r1
+                mov r6, r2
+                mov r7, r3
+                ldr r8, [sp, #(6 * 4)]
+
+                svc #0
+
+                @ Copy outputs into place.
+                mov r0, r4
+                mov r1, r5
+
+                @ Restore the registers.
+                pop {{r4-r8, r11}}
+                bx lr
+                ",
+                sysnum = const Sysnum::BorrowRead as u32,
+            )
+        } else if #[cfg(any(armv6m, armv8m_base))] {
+            naked_asm!("
+                @ Stash the register values that we'll use to carry arguments.
+                push {{r4-r7}}
+                mov r4, r8
+                mov r5, r11
+                push {{r4-r5}}
+
+                @ Materialize the sysnum constant.
+                movs r4, #{sysnum}
+                mov r11, r4
+
+                @ Move arguments into place.
+                ldr r4, [sp, #(6 * 4)]
+                mov r8, r4
+                mov r4, r0
+                mov r5, r1
+                mov r6, r2
+                mov r7, r3
+
+                svc #0
+
+                @ Copy outputs into place.
+                mov r0, r4
+                mov r1, r5
+
+                @ Restore the registers.
+                pop {{r4-r5}}
+                mov r8, r4
+                mov r11, r5
+                pop {{r4-r7}}
+                bx lr
+                ",
+                sysnum = const Sysnum::BorrowRead as u32,
+            )
+        } else {
+            compile_error!("missing sys_borrow_read_stub for ARM profile")
+        }
+    }
+}
+
+/// Low-level borrow-write syscall stub.
+#[unsafe(naked)]
+unsafe extern "C" fn sys_borrow_write_stub(
+    _tid_bits: u32,
+    _index: u32,
+    _offset: u32,
+    _src: *const u8,
+    _src_len: usize,
+) -> u64 {
+    cfg_if::cfg_if! {
+        if #[cfg(any(armv7m, armv8m_main))] {
+            naked_asm!("
+                @ Stash the register values that we'll use to carry arguments.
+                push {{r4-r8, r11}}
+
+                @ Materialize the sysnum constant.
+                mov r11, #{sysnum}
+
+                @ Move arguments into place.
+                mov r4, r0
+                mov r5, r1
+                mov r6, r2
+                mov r7, r3
+                ldr r8, [sp, #(6 * 4)]
+
+                svc #0
+
+                @ Copy outputs into place.
+                mov r0, r4
+                mov r1, r5
+
+                @ Restore the registers.
+                pop {{r4-r8, r11}}
+                bx lr
+                ",
+                sysnum = const Sysnum::BorrowWrite as u32,
+            )
+        } else if #[cfg(any(armv6m, armv8m_base))] {
+            naked_asm!("
+                @ Stash the register values that we'll use to carry arguments.
+                push {{r4-r7}}
+                mov r4, r8
+                mov r5, r11
+                push {{r4-r5}}
+
+                @ Materialize the sysnum constant.
+                movs r4, #{sysnum}
+                mov r11, r4
+
+                @ Move arguments into place.
+                ldr r4, [sp, #(6 * 4)]
+                mov r8, r4
+                mov r4, r0
+                mov r5, r1
+                mov r6, r2
+                mov r7, r3
+
+                svc #0
+
+                @ Copy outputs into place.
+                mov r0, r4
+                mov r1, r5
+
+                @ Restore the registers.
+                pop {{r4-r5}}
+                mov r8, r4
+                mov r11, r5
+                pop {{r4-r7}}
+                bx lr
+                ",
+                sysnum = const Sysnum::BorrowWrite as u32,
+            )
+        } else {
+            compile_error!("missing sys_borrow_write_stub for ARM profile")
+        }
+    }
+}
+
+/// Low-level borrow-info syscall stub.
+#[unsafe(naked)]
+unsafe extern "C" fn sys_borrow_info_stub(
+    _tid_bits: u32,
+    _index: u32,
+    _out: *mut AbiBorrowInfo,
+) {
+    cfg_if::cfg_if! {
+        if #[cfg(any(armv7m, armv8m_main))] {
+            naked_asm!("
+                @ Stash the register values that we'll use to carry arguments and receive
+                @ results.
+                push {{r4-r6, r11}}
+
+                @ Materialize the sysnum constant.
+                mov r11, #{sysnum}
+
+                @ Move arguments into place.
+                mov r4, r0
+                mov r5, r1
+
+                svc #0
+
+                @ Copy outputs into place.
+                stm r2, {{r4, r5, r6}}
+
+                @ Restore the registers.
+                pop {{r4-r6, r11}}
+                bx lr
+                ",
+                sysnum = const Sysnum::BorrowInfo as u32,
+            )
+        } else if #[cfg(any(armv6m, armv8m_base))] {
+            naked_asm!("
+                @ Stash the register values that we'll use to carry arguments and receive
+                @ results.
+                push {{r4-r6}}
+                mov r4, r11
+                push {{r4}}
+
+                @ Materialize the sysnum constant.
+                movs r4, #{sysnum}
+                mov r11, r4
+
+                @ Move arguments into place.
+                mov r4, r0
+                mov r5, r1
+
+                svc #0
+
+                @ Copy outputs into place.
+                stm r2!, {{r4, r5, r6}}
+
+                @ Restore the registers.
+                pop {{r4}}
+                mov r11, r4
+                pop {{r4-r6}}
+                bx lr
+                ",
+                sysnum = const Sysnum::BorrowInfo as u32,
+            )
+        } else {
+            compile_error!("missing sys_borrow_info_stub for ARM profile")
+        }
+    }
+}
+
+/// Low-level post syscall stub.
+#[unsafe(naked)]
+unsafe extern "C" fn sys_post_stub(_tid_bits: u32, _notification: u32) -> u32 {
+    cfg_if::cfg_if! {
+        if #[cfg(any(armv7m, armv8m_main))] {
+            naked_asm!("
+                @ Stash the register values that we'll use to carry arguments.
+                push {{r4-r5, r11}}
+
+                @ Materialize the sysnum constant.
+                mov r11, #{sysnum}
+
+                @ Move arguments into place.
+                mov r4, r0
+                mov r5, r1
+
+                svc #0
+
+                @ Copy outputs into place.
+                mov r0, r4
+
+                @ Restore the registers.
+                pop {{r4-r5, r11}}
+                bx lr
+                ",
+                sysnum = const Sysnum::Post as u32,
+            )
+        } else if #[cfg(any(armv6m, armv8m_base))] {
+            naked_asm!("
+                @ Stash the register values that we'll use to carry arguments.
+                push {{r4-r5}}
+                mov r4, r11
+                push {{r4}}
+
+                @ Materialize the sysnum constant.
+                movs r4, #{sysnum}
+                mov r11, r4
+
+                @ Move arguments into place.
+                mov r4, r0
+                mov r5, r1
+
+                svc #0
+
+                @ Copy outputs into place.
+                mov r0, r4
+
+                @ Restore the registers.
+                pop {{r4}}
+                mov r11, r4
+                pop {{r4-r5}}
+                bx lr
+                ",
+                sysnum = const Sysnum::Post as u32,
+            )
+        } else {
+            compile_error!("missing sys_post_stub for ARM profile")
+        }
+    }
+}
+
+/// This is the entry point for the task, invoked by the kernel. Its job is to
+/// set up our memory before jumping to user-defined `main`.
 #[cfg(feature = "startup")]
-cfg_if::cfg_if! {
-    if #[cfg(any(armv6m, armv8m_base))] {
-        global_asm!("
-        .section .text.start
-        .globl _start
-        _start:
-            @ Copy data initialization image into data section.
-            @ Note: this assumes that both source and destination are 32-bit
-            @ aligned and padded to 4-byte boundary.
+#[doc(hidden)]
+#[no_mangle]
+#[link_section = ".text.start"]
+#[unsafe(naked)]
+pub unsafe extern "C" fn _start() -> ! {
+    extern "Rust" {
+        fn main() -> !;
+    }
 
-            ldr r0, =__edata            @ upper bound of output
-            ldr r1, =__sidata           @ start of source image
-            ldr r2, =__sdata            @ start of output
+    cfg_if::cfg_if! {
+        if #[cfg(any(armv6m, armv8m_base))] {
+            naked_asm!("
+                @ Copy data initialization image into data section.
+                @ Note: this assumes that both source and destination are 32-bit
+                @ aligned and padded to 4-byte boundary.
 
-            b 1f                        @ jump to loop tail to detect empty .data
+                ldr r0, =__edata            @ upper bound of output
+                ldr r1, =__sidata           @ start of source image
+                ldr r2, =__sdata            @ start of output
 
-        2:  ldm r1!, {{r3}}             @ read and advance source
-            stm r2!, {{r3}}             @ write and advance dest
+                b 1f                        @ jump to loop tail to detect empty .data
 
-        1:  cmp r2, r0                  @ done yet?
-            bne 2b                      @ if not, repeat.
+            2:  ldm r1!, {{r3}}             @ read and advance source
+                stm r2!, {{r3}}             @ write and advance dest
 
-            @ Zero BSS section.
+            1:  cmp r2, r0                  @ done yet?
+                bne 2b                      @ if not, repeat.
 
-            ldr r0, =__ebss             @ upper bound of zeroed region
-            ldr r1, =__sbss             @ lower bound
-            movs r2, #0                 @ the all-important constant
+                @ Zero BSS section.
 
-            b 1f                        @ handle empty .bss
+                ldr r0, =__ebss             @ upper bound of zeroed region
+                ldr r1, =__sbss             @ lower bound
+                movs r2, #0                 @ the all-important constant
 
-        2:  stm r1!, {{r2}}             @ zero one word and increment pointer
-        1:  cmp r1, r0                  @ done yet?
-            bne 2b                      @ no? continue.
+                b 1f                        @ handle empty .bss
 
-            @ Now, to the user entry point. We call it in case it
-            @ returns. (It's not supposed to.) We reference it through
-            @ a sym operand because it's a Rust func and may be mangled.
-            bl {main}
+            2:  stm r1!, {{r2}}             @ zero one word and increment pointer
+            1:  cmp r1, r0                  @ done yet?
+                bne 2b                      @ no? continue.
 
-            @ Should main return... kill it.
-            udf 0xad
-            ",
-            main = sym main,
-        );
-    } else if #[cfg(any(armv7m, armv8m_main))] {
-        global_asm!("
-        .section .text.start
-        .globl _start
-        _start:
-            @ Copy data initialization image into data section.
-            @ Note: this assumes that both source and destination are 32-bit
-            @ aligned and padded to 4-byte boundary.
+                @ Now, to the user entry point. We call it in case it
+                @ returns. (It's not supposed to.) We reference it through
+                @ a sym operand because it's a Rust func and may be mangled.
+                bl {main}
 
-            movw r0, #:lower16:__edata  @ upper bound in r0
-            movt r0, #:upper16:__edata
+                @ Should main return... kill it.
+                udf #0xad
+                ",
+                main = sym main,
+            )
+        } else if #[cfg(any(armv7m, armv8m_main))] {
+            naked_asm!("
+                @ Copy data initialization image into data section.
+                @ Note: this assumes that both source and destination are 32-bit
+                @ aligned and padded to 4-byte boundary.
 
-            movw r1, #:lower16:__sidata @ source in r1
-            movt r1, #:upper16:__sidata
+                movw r0, #:lower16:__edata  @ upper bound in r0
+                movt r0, #:upper16:__edata
 
-            movw r2, #:lower16:__sdata  @ dest in r2
-            movt r2, #:upper16:__sdata
+                movw r1, #:lower16:__sidata @ source in r1
+                movt r1, #:upper16:__sidata
 
-            b 1f                        @ check for zero-sized data
+                movw r2, #:lower16:__sdata  @ dest in r2
+                movt r2, #:upper16:__sdata
 
-        2:  ldr r3, [r1], #4            @ read and advance source
-            str r3, [r2], #4            @ write and advance dest
+                b 1f                        @ check for zero-sized data
 
-        1:  cmp r2, r0                  @ has dest reached the upper bound?
-            bne 2b                      @ if not, repeat
+            2:  ldr r3, [r1], #4            @ read and advance source
+                str r3, [r2], #4            @ write and advance dest
 
-            @ Zero BSS section.
+            1:  cmp r2, r0                  @ has dest reached the upper bound?
+                bne 2b                      @ if not, repeat
 
-            movw r0, #:lower16:__ebss   @ upper bound in r0
-            movt r0, #:upper16:__ebss
+                @ Zero BSS section.
 
-            movw r1, #:lower16:__sbss   @ base in r1
-            movt r1, #:upper16:__sbss
+                movw r0, #:lower16:__ebss   @ upper bound in r0
+                movt r0, #:upper16:__ebss
 
-            movs r2, #0                 @ materialize a zero
+                movw r1, #:lower16:__sbss   @ base in r1
+                movt r1, #:upper16:__sbss
 
-            b 1f                        @ check for zero-sized BSS
+                movs r2, #0                 @ materialize a zero
 
-        2:  str r2, [r1], #4            @ zero one word and advance
+                b 1f                        @ check for zero-sized BSS
 
-        1:  cmp r1, r0                  @ has base reached bound?
-            bne 2b                      @ if not, repeat
+            2:  str r2, [r1], #4            @ zero one word and advance
 
-            @ Now, to the user entry point. We call it in case it
-            @ returns. (It's not supposed to.) We reference it through
-            @ a sym operand because it's a Rust func and may be mangled.
-            bl {main}
+            1:  cmp r1, r0                  @ has base reached bound?
+                bne 2b                      @ if not, repeat
 
-            @ Should main return... kill it.
-            udf 0xad
-            ",
-            main = sym main,
-        );
-    } else {
-        compile_error!("unrecognized target for start code");
+                @ Now, to the user entry point. We call it in case it
+                @ returns. (It's not supposed to.) We reference it through
+                @ a sym operand because it's a Rust func and may be mangled.
+                bl {main}
+
+                @ Should main return... kill it.
+                udf #0xad
+                ",
+                main = sym main,
+            )
+        } else {
+            compile_error!("unrecognized target for start code")
+        }
     }
 }
