@@ -112,6 +112,7 @@ pub enum Sysnum {
     RefreshTaskId = 10,
     Post = 11,
     ReplyFault = 12,
+    IrqStatus = 13,
 }
 
 /// Number of (high order) bits in a task ID that are used to indicate
@@ -323,6 +324,21 @@ bitflags::bitflags! {
         /// If present, requests that any pending instance of this interrupt be
         /// cleared.
         const CLEAR_PENDING = 1 << 1;
+    }
+}
+
+bitflags::bitflags! {
+    /// Bitflags representing the status of interrupts mapped to a notification
+    /// mask, returned by [`sys_irq_status`].
+    #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+    #[repr(transparent)]
+    pub struct IrqStatus: u32 {
+        /// If 1, this interrupt is enabled.
+        const ENABLED = 1 << 0;
+        /// If 1, an IRQ is currently pending for this interrupt.
+        const PENDING = 1 << 1;
+        /// If 1, a notification has been posted for this interrupt.
+        const POSTED = 1 << 2;
     }
 }
 
@@ -820,6 +836,22 @@ pub fn sys_disable_irq(notification_mask: u32) {
 #[inline(always)]
 pub fn sys_disable_irq_and_clear_pending(notification_mask: u32) {
     ArchImpl::irq_control(notification_mask, IrqControlArg::CLEAR_PENDING);
+}
+
+/// Returns the current status of any interrupts mapped to the provided
+/// notification mask.
+///
+/// If the notification mask corresponds to multiple IRQs, the returned status
+/// is the bitwise OR of all mapped IRQs (e.g. [`IrqStatus::PENDING`] is set if
+/// any mapped IRQ is pending).
+///
+/// # Faults
+///
+/// Faults the caller if `notification_mask` is not mapped to an interrupt in
+/// this task.
+#[inline(always)]
+pub fn sys_irq_status(notification_mask: u32) -> IrqStatus {
+    ArchImpl::irq_status(notification_mask)
 }
 
 /// Copies a chunk of data from borrowed memory into a local buffer.

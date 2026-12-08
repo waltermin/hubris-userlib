@@ -6,8 +6,9 @@
 use core::mem::MaybeUninit;
 
 use crate::{
-    BorrowInfo, IrqControlArg, Lease, Message, MessageOrNotification,
-    ReplyFaultReason, ResponseCode, TaskDeath, TaskId, TimerSettings,
+    BorrowInfo, IrqControlArg, IrqStatus, Lease, Message,
+    MessageOrNotification, ReplyFaultReason, ResponseCode, TaskDeath, TaskId,
+    TimerSettings,
 };
 
 cfg_if::cfg_if! {
@@ -70,6 +71,8 @@ pub(crate) trait Arch {
     fn get_timer() -> TimerSettings;
 
     fn irq_control(notification_mask: u32, control: IrqControlArg);
+
+    fn irq_status(notification_mask: u32) -> IrqStatus;
 
     fn borrow_read(
         lender: TaskId,

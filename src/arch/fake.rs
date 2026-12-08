@@ -7,8 +7,9 @@ use core::mem::MaybeUninit;
 
 use super::Arch;
 use crate::{
-    BorrowInfo, IrqControlArg, Lease, Message, MessageOrNotification,
-    ReplyFaultReason, ResponseCode, TaskDeath, TaskId, TimerSettings,
+    BorrowInfo, IrqControlArg, IrqStatus, Lease, Message,
+    MessageOrNotification, ReplyFaultReason, ResponseCode, TaskDeath, TaskId,
+    TimerSettings,
 };
 
 pub(crate) struct Fake;
@@ -100,6 +101,11 @@ impl Arch for Fake {
 
     fn irq_control(notification_mask: u32, control: IrqControlArg) {
         let _ = (notification_mask, control);
+        unimplemented!()
+    }
+
+    fn irq_status(notification_mask: u32) -> IrqStatus {
+        let _ = notification_mask;
         unimplemented!()
     }
 
